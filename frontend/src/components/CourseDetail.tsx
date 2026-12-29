@@ -9,6 +9,8 @@ import {
   Eye,
   FileText,
   Film,
+  Globe,
+  Lock,
   Plus,
   StickyNote,
   Trash2,
@@ -60,6 +62,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
   // Upload state
   const [dragging, setDragging] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadPrivate, setUploadPrivate] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadMsg, setUploadMsg] = useState('');
@@ -71,7 +74,10 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
   const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
+  const [notePrivate, setNotePrivate] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+
+  const isSuperAdmin = currentUser.role === 'super-admin';
 
   const loadCourse = useCallback(
     async (preferSessionId?: number) => {
@@ -134,9 +140,19 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
   });
 
   const canManageCourse =
-    !!course && (course.author_id === currentUser.id || currentUser.role === 'admin');
+    !!course && (course.author_id === currentUser.id || isSuperAdmin);
   const canManageSession =
-    !!sessionDetail && (sessionDetail.author_id === currentUser.id || currentUser.role === 'admin');
+    !!sessionDetail && (sessionDetail.author_id === currentUser.id || isSuperAdmin);
+
+  async function handleToggleCoursePrivacy() {
+    if (!course) return;
+    try {
+      await api.toggleCoursePrivacy(course.id, !course.is_private);
+      await loadCourse(selectedSessionId ?? undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de modifier la visibilité.');
+    }
+  }
 
   async function handleDeleteCourse() {
     if (!course || !window.confirm(`Supprimer le cours « ${course.title} » et toutes ses séances ?`)) {
@@ -171,8 +187,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
     setUploading(true);
     setUploadProgress(0);
     try {
-      await api.uploadMaterialWithProgress(selectedSessionId, files, uploadTitle, setUploadProgress);
+      await api.uploadMaterialWithProgress(
+        selectedSessionId,
+        files,
+        uploadTitle,
+        uploadPrivate,
+        setUploadProgress,
+      );
       setUploadTitle('');
+      setUploadPrivate(false);
       setUploadMsg(
         files.length > 1
           ? `${files.length} fichiers ajoutés avec succès.`
@@ -195,6 +218,16 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
     }
   }
 
+  async function handleToggleMaterialPrivacy(m: MaterialItem) {
+    if (!selectedSessionId) return;
+    try {
+      await api.toggleMaterialPrivacy(m.id, !m.is_private);
+      await loadSession(selectedSessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Modification impossible.');
+    }
+  }
+
   async function handleDeleteMaterial(m: MaterialItem) {
     if (!selectedSessionId || !window.confirm(`Supprimer « ${m.title} » ?`)) return;
     try {
@@ -212,14 +245,23 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
     setError('');
     try {
       if (editingNote) {
-        await api.updateNote(editingNote.id, { title: noteTitle, content: noteContent });
+        await api.updateNote(editingNote.id, {
+          title: noteTitle,
+          content: noteContent,
+          is_private: notePrivate,
+        });
       } else {
-        await api.createNote(selectedSessionId, { title: noteTitle, content: noteContent });
+        await api.createNote(selectedSessionId, {
+          title: noteTitle,
+          content: noteContent,
+          is_private: notePrivate,
+        });
       }
       setShowNoteForm(false);
       setEditingNote(null);
       setNoteTitle('');
       setNoteContent('');
+      setNotePrivate(false);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur de sauvegarde de la note.');
@@ -233,14 +275,25 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
     setError('');
     setSavingNote(true);
     try {
-      await api.uploadNoteFile(selectedSessionId, files[0], noteTitle);
+      await api.uploadNoteFile(selectedSessionId, files[0], noteTitle, notePrivate);
       setNoteTitle('');
+      setNotePrivate(false);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur d’envoi du fichier de note.');
     } finally {
       setSavingNote(false);
       if (noteFileInputRef.current) noteFileInputRef.current.value = '';
+    }
+  }
+
+  async function handleToggleNotePrivacy(n: NoteItem) {
+    if (!selectedSessionId) return;
+    try {
+      await api.toggleNotePrivacy(n.id, !n.is_private);
+      await loadSession(selectedSessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Modification impossible.');
     }
   }
 
@@ -276,7 +329,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
   if (!course) {
     return (
       <div className="empty-state">
-        <h3>Cours introuvable</h3>
+        <h3>{error || 'Cours introuvable'}</h3>
         <button type="button" className="btn btn-secondary" onClick={onBack}>
           <ArrowLeft size={16} /> Retour aux cours
         </button>
@@ -304,6 +357,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
             <div className="detail-meta-row">
               <span className="tag">{course.category}</span>
               <span className="tag tag-neutral">{course.level}</span>
+              {course.is_private ? (
+                <span className="tag tag-private">
+                  <Lock size={11} /> Privé
+                </span>
+              ) : (
+                <span className="tag tag-success">
+                  <Globe size={11} /> Public
+                </span>
+              )}
               <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                 Par <strong>{course.author_name}</strong>
               </span>
@@ -351,6 +413,22 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
             </button>
             {canManageCourse && (
               <>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${course.is_private ? 'btn-danger' : 'btn-secondary'}`}
+                  onClick={handleToggleCoursePrivacy}
+                  title="Basculer entre Public et Privé"
+                >
+                  {course.is_private ? (
+                    <>
+                      <Lock size={14} /> Privé
+                    </>
+                  ) : (
+                    <>
+                      <Globe size={14} /> Public
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -507,7 +585,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   className={`tab-btn ${activeTab === 'materials' ? 'active' : ''}`}
                   onClick={() => setActiveTab('materials')}
                 >
-                  <Film size={16} /> Vidéos & Documents ({materials.length})
+                  <Film size={16} /> Vidéos &amp; Documents ({materials.length})
                 </button>
                 <button
                   type="button"
@@ -531,6 +609,11 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                             <FileText size={16} style={{ color: 'var(--info)', flexShrink: 0 }} />
                           )}
                           <strong style={{ fontSize: '0.9rem' }}>{previewItem.title}</strong>
+                          {previewItem.is_private && (
+                            <span className="tag tag-private" style={{ padding: '0.1rem 0.45rem' }}>
+                              <Lock size={10} /> Privé
+                            </span>
+                          )}
                           <span className="mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                             {formatBytes(previewItem.size_bytes)}
                           </span>
@@ -635,6 +718,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         value={uploadTitle}
                         onChange={(e) => setUploadTitle(e.target.value)}
                       />
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={uploadPrivate}
+                          onChange={(e) => setUploadPrivate(e.target.checked)}
+                        />
+                        <span>Privé</span>
+                      </label>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
@@ -674,8 +765,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   ) : (
                     <div className="resource-list">
                       {materials.map((m) => {
-                        const canDel =
-                          m.uploader_id === currentUser.id || currentUser.role === 'admin';
+                        const canManage = m.uploader_id === currentUser.id || isSuperAdmin;
                         return (
                           <div
                             key={m.id}
@@ -686,7 +776,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                 {m.kind === 'video' ? <Film size={18} /> : <FileText size={18} />}
                               </div>
                               <div style={{ minWidth: 0 }}>
-                                <div className="resource-title">{m.title}</div>
+                                <div className="resource-title" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                  <span>{m.title}</span>
+                                  {m.is_private && (
+                                    <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
+                                      <Lock size={10} /> Privé
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="resource-meta">
                                   <span>{m.kind === 'video' ? 'Vidéo' : 'Document'}</span>
                                   <span>•</span>
@@ -713,15 +810,25 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                               >
                                 <Download size={14} />
                               </a>
-                              {canDel && (
-                                <button
-                                  type="button"
-                                  className="btn btn-danger btn-sm"
-                                  onClick={() => handleDeleteMaterial(m)}
-                                  title="Supprimer"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
+                              {canManage && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ${m.is_private ? 'btn-danger' : 'btn-secondary'}`}
+                                    onClick={() => handleToggleMaterialPrivacy(m)}
+                                    title={m.is_private ? 'Rendre public' : 'Rendre privé'}
+                                  >
+                                    {m.is_private ? <Lock size={14} /> : <Globe size={14} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => handleDeleteMaterial(m)}
+                                    title="Supprimer"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -737,7 +844,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '0.6rem',
+                      gap: '0.65rem',
                       flexWrap: 'wrap',
                       marginBottom: '1.15rem',
                     }}
@@ -749,6 +856,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         setEditingNote(null);
                         setNoteTitle('');
                         setNoteContent('');
+                        setNotePrivate(false);
                         setShowNoteForm((v) => !v);
                       }}
                     >
@@ -806,20 +914,38 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                           onChange={(e) => setNoteContent(e.target.value)}
                         />
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setShowNoteForm(false);
-                            setEditingNote(null);
-                          }}
-                        >
-                          Annuler
-                        </button>
-                        <button type="submit" className="btn btn-primary btn-sm" disabled={savingNote}>
-                          {savingNote ? 'Enregistrement...' : editingNote ? 'Mettre à jour' : 'Publier la note'}
-                        </button>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '0.5rem',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={notePrivate}
+                            onChange={(e) => setNotePrivate(e.target.checked)}
+                          />
+                          <span>Note privée (moi &amp; Super-Admin uniquement)</span>
+                        </label>
+                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setShowNoteForm(false);
+                              setEditingNote(null);
+                            }}
+                          >
+                            Annuler
+                          </button>
+                          <button type="submit" className="btn btn-primary btn-sm" disabled={savingNote}>
+                            {savingNote ? 'Enregistrement...' : editingNote ? 'Mettre à jour' : 'Publier la note'}
+                          </button>
+                        </div>
                       </div>
                     </form>
                   )}
@@ -834,8 +960,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                       {notes.map((n) => {
-                        const canEdit =
-                          n.author_id === currentUser.id || currentUser.role === 'admin';
+                        const canManage = n.author_id === currentUser.id || isSuperAdmin;
                         return (
                           <article key={n.id} className="note-card">
                             <div className="note-header">
@@ -844,7 +969,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                   <StickyNote size={18} />
                                 </div>
                                 <div>
-                                  <h3 style={{ fontSize: '0.98rem' }}>{n.title}</h3>
+                                  <h3 style={{ fontSize: '0.98rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                    <span>{n.title}</span>
+                                    {n.is_private && (
+                                      <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
+                                        <Lock size={10} /> Privée
+                                      </span>
+                                    )}
+                                  </h3>
                                   <div className="resource-meta">
                                     <span>Par {n.author_name}</span>
                                     <span>•</span>
@@ -869,7 +1001,17 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                 >
                                   <Download size={14} /> Télécharger
                                 </a>
-                                {canEdit && !n.has_file && (
+                                {canManage && (
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ${n.is_private ? 'btn-danger' : 'btn-secondary'}`}
+                                    onClick={() => handleToggleNotePrivacy(n)}
+                                    title={n.is_private ? 'Rendre publique' : 'Rendre privée'}
+                                  >
+                                    {n.is_private ? <Lock size={14} /> : <Globe size={14} />}
+                                  </button>
+                                )}
+                                {canManage && !n.has_file && (
                                   <button
                                     type="button"
                                     className="btn btn-secondary btn-sm"
@@ -877,13 +1019,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                       setEditingNote(n);
                                       setNoteTitle(n.title);
                                       setNoteContent(n.content);
+                                      setNotePrivate(n.is_private);
                                       setShowNoteForm(true);
                                     }}
                                   >
                                     <Edit3 size={14} />
                                   </button>
                                 )}
-                                {canEdit && (
+                                {canManage && (
                                   <button
                                     type="button"
                                     className="btn btn-danger btn-sm"

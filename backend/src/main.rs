@@ -31,11 +31,14 @@ use crate::{
     db::{init_db, seed_demo_if_empty, AppState},
     models::DesignConfig,
     routes::{
-        create_course_handler, create_note_handler, create_session_handler, delete_course_handler,
+        admin_courses_handler, admin_delete_user_handler, admin_logs_handler,
+        admin_update_user_role_handler, admin_users_handler, create_course_handler,
+        create_note_handler, create_session_handler, delete_course_handler,
         delete_material_handler, delete_note_handler, delete_session_handler,
         download_material_handler, download_note_handler, get_course_handler, get_session_handler,
-        list_courses_handler, stream_material_handler, update_course_handler, update_note_handler,
-        update_session_handler, upload_material_handler, upload_note_handler,
+        list_courses_handler, stream_material_handler, toggle_course_privacy_handler,
+        toggle_material_privacy_handler, toggle_note_privacy_handler, update_course_handler,
+        update_note_handler, update_session_handler, upload_material_handler, upload_note_handler,
     },
     theme::bootstrap_handler,
 };
@@ -134,6 +137,10 @@ async fn main() {
                 .delete(delete_course_handler),
         )
         .route(
+            "/api/courses/{id}/privacy",
+            put(toggle_course_privacy_handler),
+        )
+        .route(
             "/api/courses/{id}/sessions",
             post(create_session_handler),
         )
@@ -154,6 +161,10 @@ async fn main() {
             "/api/materials/{id}/download",
             get(download_material_handler),
         )
+        .route(
+            "/api/materials/{id}/privacy",
+            put(toggle_material_privacy_handler),
+        )
         .route("/api/materials/{id}", delete(delete_material_handler))
         // Notes (markdown text & downloadable files)
         .route("/api/sessions/{id}/notes", post(create_note_handler))
@@ -162,7 +173,17 @@ async fn main() {
             "/api/notes/{id}",
             put(update_note_handler).delete(delete_note_handler),
         )
+        .route("/api/notes/{id}/privacy", put(toggle_note_privacy_handler))
         .route("/api/notes/{id}/download", get(download_note_handler))
+        // Super-Admin Management
+        .route("/api/admin/logs", get(admin_logs_handler))
+        .route("/api/admin/users", get(admin_users_handler))
+        .route(
+            "/api/admin/users/{id}/role",
+            put(admin_update_user_role_handler),
+        )
+        .route("/api/admin/users/{id}", delete(admin_delete_user_handler))
+        .route("/api/admin/courses", get(admin_courses_handler))
         .fallback_service(spa_service)
         .layer(DefaultBodyLimit::max(max_body))
         .layer(CorsLayer::permissive())

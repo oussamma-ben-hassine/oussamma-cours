@@ -26,6 +26,7 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
   const [category, setCategory] = useState(course?.category ?? 'Développement');
   const [level, setLevel] = useState(course?.level ?? 'Intermédiaire');
   const [coverColor, setCoverColor] = useState(course?.cover_color ?? COVER_COLORS[0]);
+  const [isPrivate, setIsPrivate] = useState(course?.is_private ?? false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -34,7 +35,14 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
     setError('');
     setSaving(true);
     try {
-      const payload = { title, description, category, level, cover_color: coverColor };
+      const payload = {
+        title,
+        description,
+        category,
+        level,
+        cover_color: coverColor,
+        is_private: isPrivate,
+      };
       if (course) {
         await api.updateCourse(course.id, payload);
         onSaved(course.id);
@@ -129,6 +137,17 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
                 />
               ))}
             </div>
+          </div>
+
+          <div className="form-group" style={{ marginTop: '0.5rem' }}>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={isPrivate}
+                onChange={(e) => setIsPrivate(e.target.checked)}
+              />
+              <span>Cours privé (visible uniquement par moi et le Super-Admin)</span>
+            </label>
           </div>
 
           <div className="modal-footer">

@@ -16,11 +16,11 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
-    auth::{api_error, AuthUser},
-    db::AppState,
+    auth::{api_error, extract_ip, AuthUser},
+    db::{log_activity, AppState},
     models::{
-        CoursePayload, CourseSummary, MaterialItem, NoteItem, NotePayload, SessionItem,
-        SessionPayload,
+        ActivityLogItem, AdminUserSummary, CoursePayload, CourseSummary, MaterialItem, NoteItem,
+        NotePayload, SessionItem, SessionPayload, TogglePrivacyPayload, UpdateRolePayload,
     },
 };
 
@@ -65,8 +65,34 @@ fn detect_kind(mime_type: &str, filename: &str) -> &'static str {
 }
 
 fn remove_stored_file(storage_path: &PathBuf, stored_name: &str) {
-    let target = storage_path.join(stored_name);
-    let _ = std::fs::remove_file(target);
+    let _ = std::fs::remove_file(storage_path.join(stored_name));
+}
+
+fn can_access_private(is_private: bool, owner_id: i64, auth: &AuthUser) -> bool {
+    !is_private || owner_id == auth.id || auth.is_super_admin()
+}
+
+fn check_course_access(
+    conn: &rusqlite::Connection,
+    course_id: i64,
+    auth: &AuthUser,
+) -> Result<(String, i64, bool), (StatusCode, Json<serde_json::Value>)> {
+    let (title, author_id, is_private): (String, i64, i64) = conn
+        .query_row(
+            "SELECT title, author_id, is_private FROM courses WHERE id = ?1",
+            params![course_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Cours introuvable."))?;
+
+    let priv_bool = is_private != 0;
+    if !can_access_private(priv_bool, author_id, auth) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Ce cours est privé. Seul son propriétaire et le Super-Admin peuvent y accéder.",
+        ));
+    }
+    Ok((title, author_id, priv_bool))
 }
 
 #[derive(Deserialize)]
@@ -77,7 +103,7 @@ pub struct CourseQuery {
 
 pub async fn list_courses_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(query): Query<CourseQuery>,
 ) -> ApiResult {
     let q = query.q.unwrap_or_default().trim().to_lowercase();
@@ -93,21 +119,23 @@ pub async fn list_courses_handler(
             .prepare(
                 "SELECT
                     c.id, c.title, c.description, c.category, c.level, c.cover_color,
-                    c.author_id, u.display_name,
+                    c.is_private, c.author_id, u.display_name,
                     (SELECT COUNT(*) FROM sessions s WHERE s.course_id = c.id),
-                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'video'),
-                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'document'),
-                    (SELECT COUNT(*) FROM notes n WHERE n.course_id = c.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'video' AND (m.is_private = 0 OR m.uploader_id = ?1 OR ?2 = 1)),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'document' AND (m.is_private = 0 OR m.uploader_id = ?1 OR ?2 = 1)),
+                    (SELECT COUNT(*) FROM notes n WHERE n.course_id = c.id AND (n.is_private = 0 OR n.author_id = ?1 OR ?2 = 1)),
                     (SELECT MAX(s.session_date) FROM sessions s WHERE s.course_id = c.id),
                     c.created_at, c.updated_at
                  FROM courses c
                  JOIN users u ON u.id = c.author_id
+                 WHERE c.is_private = 0 OR c.author_id = ?1 OR ?2 = 1
                  ORDER BY c.updated_at DESC",
             )
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+        let is_super: i64 = if auth.is_super_admin() { 1 } else { 0 };
         let all: Vec<CourseSummary> = stmt
-            .query_map([], |r| {
+            .query_map(params![auth.id, is_super], |r| {
                 Ok(CourseSummary {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -115,15 +143,16 @@ pub async fn list_courses_handler(
                     category: r.get(3)?,
                     level: r.get(4)?,
                     cover_color: r.get(5)?,
-                    author_id: r.get(6)?,
-                    author_name: r.get(7)?,
-                    session_count: r.get(8)?,
-                    video_count: r.get(9)?,
-                    document_count: r.get(10)?,
-                    note_count: r.get(11)?,
-                    latest_session_date: r.get(12)?,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    is_private: r.get::<_, i64>(6)? != 0,
+                    author_id: r.get(7)?,
+                    author_name: r.get(8)?,
+                    session_count: r.get(9)?,
+                    video_count: r.get(10)?,
+                    document_count: r.get(11)?,
+                    note_count: r.get(12)?,
+                    latest_session_date: r.get(13)?,
+                    created_at: r.get(14)?,
+                    updated_at: r.get(15)?,
                 })
             })
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -146,10 +175,14 @@ pub async fn list_courses_handler(
             .collect();
 
         let mut cat_stmt = conn
-            .prepare("SELECT DISTINCT category FROM courses ORDER BY category ASC")
+            .prepare(
+                "SELECT DISTINCT category FROM courses
+                 WHERE is_private = 0 OR author_id = ?1 OR ?2 = 1
+                 ORDER BY category ASC",
+            )
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let cats: Vec<String> = cat_stmt
-            .query_map([], |r| r.get(0))
+            .query_map(params![auth.id, is_super], |r| r.get(0))
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .filter_map(Result::ok)
             .collect();
@@ -163,8 +196,17 @@ pub async fn list_courses_handler(
 pub async fn create_course_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Json(payload): Json<CoursePayload>,
 ) -> ApiResult {
+    // Only admin and super-admin can create courses
+    if !auth.is_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Seuls les administrateurs et le Super-Admin peuvent créer un cours.",
+        ));
+    }
+
     let title = payload.title.trim().to_string();
     if title.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "Le titre du cours est requis."));
@@ -190,7 +232,9 @@ pub async fn create_course_handler(
         .unwrap_or_else(|| "#c98a3a".to_string())
         .trim()
         .to_string();
+    let is_private: i64 = if payload.is_private.unwrap_or(false) { 1 } else { 0 };
     let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
 
     let id = {
         let conn = state
@@ -198,12 +242,30 @@ pub async fn create_course_handler(
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
         conn.execute(
-            "INSERT INTO courses (title, description, category, level, cover_color, author_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-            params![title, description, category, level, cover_color, auth.id, now],
+            "INSERT INTO courses (title, description, category, level, cover_color, is_private, author_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![title, description, category, level, cover_color, is_private, auth.id, now],
         )
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        conn.last_insert_rowid()
+        let new_id = conn.last_insert_rowid();
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "create_course",
+            Some("course"),
+            Some(new_id),
+            Some(&title),
+            if is_private == 1 {
+                "Cours créé (Privé)"
+            } else {
+                "Cours créé (Public)"
+            },
+            ip.as_deref(),
+        );
+        new_id
     };
 
     Ok(Json(json!({ "id": id, "ok": true })))
@@ -211,30 +273,36 @@ pub async fn create_course_handler(
 
 pub async fn get_course_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(course_id): Path<i64>,
 ) -> ApiResult {
+    let is_super: i64 = if auth.is_super_admin() { 1 } else { 0 };
+    let ip = extract_ip(&headers);
+
     let (course, sessions) = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
+        let (course_title, _, _) = check_course_access(&conn, course_id, &auth)?;
+
         let course: CourseSummary = conn
             .query_row(
                 "SELECT
                     c.id, c.title, c.description, c.category, c.level, c.cover_color,
-                    c.author_id, u.display_name,
+                    c.is_private, c.author_id, u.display_name,
                     (SELECT COUNT(*) FROM sessions s WHERE s.course_id = c.id),
-                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'video'),
-                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'document'),
-                    (SELECT COUNT(*) FROM notes n WHERE n.course_id = c.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'video' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'document' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM notes n WHERE n.course_id = c.id AND (n.is_private = 0 OR n.author_id = ?2 OR ?3 = 1)),
                     (SELECT MAX(s.session_date) FROM sessions s WHERE s.course_id = c.id),
                     c.created_at, c.updated_at
                  FROM courses c
                  JOIN users u ON u.id = c.author_id
                  WHERE c.id = ?1",
-                params![course_id],
+                params![course_id, auth.id, is_super],
                 |r| {
                     Ok(CourseSummary {
                         id: r.get(0)?,
@@ -243,15 +311,16 @@ pub async fn get_course_handler(
                         category: r.get(3)?,
                         level: r.get(4)?,
                         cover_color: r.get(5)?,
-                        author_id: r.get(6)?,
-                        author_name: r.get(7)?,
-                        session_count: r.get(8)?,
-                        video_count: r.get(9)?,
-                        document_count: r.get(10)?,
-                        note_count: r.get(11)?,
-                        latest_session_date: r.get(12)?,
-                        created_at: r.get(13)?,
-                        updated_at: r.get(14)?,
+                        is_private: r.get::<_, i64>(6)? != 0,
+                        author_id: r.get(7)?,
+                        author_name: r.get(8)?,
+                        session_count: r.get(9)?,
+                        video_count: r.get(10)?,
+                        document_count: r.get(11)?,
+                        note_count: r.get(12)?,
+                        latest_session_date: r.get(13)?,
+                        created_at: r.get(14)?,
+                        updated_at: r.get(15)?,
                     })
                 },
             )
@@ -262,9 +331,9 @@ pub async fn get_course_handler(
                 "SELECT
                     s.id, s.course_id, s.title, s.summary, s.session_date, s.duration_minutes,
                     s.author_id, u.display_name,
-                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'video'),
-                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'document'),
-                    (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'video' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'document' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id AND (n.is_private = 0 OR n.author_id = ?2 OR ?3 = 1)),
                     s.created_at, s.updated_at
                  FROM sessions s
                  JOIN users u ON u.id = s.author_id
@@ -274,7 +343,7 @@ pub async fn get_course_handler(
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let sessions: Vec<SessionItem> = stmt
-            .query_map(params![course_id], |r| {
+            .query_map(params![course_id, auth.id, is_super], |r| {
                 Ok(SessionItem {
                     id: r.get(0)?,
                     course_id: r.get(1)?,
@@ -295,6 +364,19 @@ pub async fn get_course_handler(
             .filter_map(Result::ok)
             .collect();
 
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "view_course",
+            Some("course"),
+            Some(course_id),
+            Some(&course_title),
+            "Consultation du cours",
+            ip.as_deref(),
+        );
+
         (course, sessions)
     };
 
@@ -304,6 +386,7 @@ pub async fn get_course_handler(
 pub async fn update_course_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(course_id): Path<i64>,
     Json(payload): Json<CoursePayload>,
 ) -> ApiResult {
@@ -312,69 +395,150 @@ pub async fn update_course_handler(
         return Err(api_error(StatusCode::BAD_REQUEST, "Le titre du cours est requis."));
     }
     let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
 
     let conn = state
         .db
         .lock()
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-    let owner_id: i64 = conn
+    let (owner_id, current_private): (i64, i64) = conn
         .query_row(
-            "SELECT author_id FROM courses WHERE id = ?1",
+            "SELECT author_id, is_private FROM courses WHERE id = ?1",
             params![course_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| api_error(StatusCode::NOT_FOUND, "Cours introuvable."))?;
 
-    if owner_id != auth.id && !auth.is_admin() {
+    if owner_id != auth.id && !auth.is_super_admin() {
         return Err(api_error(
             StatusCode::FORBIDDEN,
-            "Seul l'auteur ou un administrateur peut modifier ce cours.",
+            "Seul le propriétaire ou le Super-Admin peut modifier ce cours.",
         ));
     }
 
+    let next_private: i64 = payload
+        .is_private
+        .map(|b| if b { 1 } else { 0 })
+        .unwrap_or(current_private);
+
     conn.execute(
         "UPDATE courses
-         SET title = ?1, description = ?2, category = ?3, level = ?4, cover_color = ?5, updated_at = ?6
-         WHERE id = ?7",
+         SET title = ?1, description = ?2, category = ?3, level = ?4, cover_color = ?5, is_private = ?6, updated_at = ?7
+         WHERE id = ?8",
         params![
             title,
             payload.description.unwrap_or_default().trim(),
             payload.category.unwrap_or_else(|| "Général".to_string()).trim(),
             payload.level.unwrap_or_else(|| "Intermédiaire".to_string()).trim(),
             payload.cover_color.unwrap_or_else(|| "#c98a3a".to_string()).trim(),
+            next_private,
             now,
             course_id
         ],
     )
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "update_course",
+        Some("course"),
+        Some(course_id),
+        Some(&title),
+        if next_private == 1 {
+            "Cours mis à jour (Privé)"
+        } else {
+            "Cours mis à jour (Public)"
+        },
+        ip.as_deref(),
+    );
+
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn toggle_course_privacy_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(course_id): Path<i64>,
+    Json(payload): Json<TogglePrivacyPayload>,
+) -> ApiResult {
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+    let (title, owner_id): (String, i64) = conn
+        .query_row(
+            "SELECT title, author_id FROM courses WHERE id = ?1",
+            params![course_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Cours introuvable."))?;
+
+    if owner_id != auth.id && !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Seul le propriétaire ou le Super-Admin peut modifier la visibilité de ce cours.",
+        ));
+    }
+
+    let priv_val: i64 = if payload.is_private { 1 } else { 0 };
+    conn.execute(
+        "UPDATE courses SET is_private = ?1, updated_at = ?2 WHERE id = ?3",
+        params![priv_val, Utc::now().to_rfc3339(), course_id],
+    )
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "toggle_privacy",
+        Some("course"),
+        Some(course_id),
+        Some(&title),
+        if payload.is_private {
+            "Cours passé en Privé"
+        } else {
+            "Cours passé en Public"
+        },
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true, "is_private": payload.is_private })))
 }
 
 pub async fn delete_course_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(course_id): Path<i64>,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let files_to_delete: Vec<String> = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let owner_id: i64 = conn
+        let (title, owner_id): (String, i64) = conn
             .query_row(
-                "SELECT author_id FROM courses WHERE id = ?1",
+                "SELECT title, author_id FROM courses WHERE id = ?1",
                 params![course_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Cours introuvable."))?;
 
-        if owner_id != auth.id && !auth.is_admin() {
+        if owner_id != auth.id && !auth.is_super_admin() {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
-                "Seul l'auteur ou un administrateur peut supprimer ce cours.",
+                "Seul le propriétaire ou le Super-Admin peut supprimer ce cours.",
             ));
         }
 
@@ -395,6 +559,19 @@ pub async fn delete_course_handler(
         conn.execute("DELETE FROM courses WHERE id = ?1", params![course_id])
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "delete_course",
+            Some("course"),
+            Some(course_id),
+            Some(&title),
+            "Cours supprimé",
+            ip.as_deref(),
+        );
+
         files
     };
 
@@ -408,6 +585,7 @@ pub async fn delete_course_handler(
 pub async fn create_session_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(course_id): Path<i64>,
     Json(payload): Json<SessionPayload>,
 ) -> ApiResult {
@@ -421,6 +599,7 @@ pub async fn create_session_handler(
     }
     let summary = payload.summary.unwrap_or_default().trim().to_string();
     let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
 
     let id = {
         let conn = state
@@ -428,16 +607,7 @@ pub async fn create_session_handler(
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM courses WHERE id = ?1",
-                params![course_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        if exists == 0 {
-            return Err(api_error(StatusCode::NOT_FOUND, "Cours introuvable."));
-        }
+        check_course_access(&conn, course_id, &auth)?;
 
         conn.execute(
             "INSERT INTO sessions (course_id, title, summary, session_date, duration_minutes, author_id, created_at, updated_at)
@@ -451,6 +621,19 @@ pub async fn create_session_handler(
             "UPDATE courses SET updated_at = ?1 WHERE id = ?2",
             params![now, course_id],
         );
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "create_session",
+            Some("session"),
+            Some(new_id),
+            Some(&title),
+            &format!("Séance ajoutée (date: {session_date})"),
+            ip.as_deref(),
+        );
         new_id
     };
 
@@ -459,28 +642,42 @@ pub async fn create_session_handler(
 
 pub async fn get_session_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
+    headers: HeaderMap,
     Path(session_id): Path<i64>,
 ) -> ApiResult {
+    let is_super: i64 = if auth.is_super_admin() { 1 } else { 0 };
+    let ip = extract_ip(&headers);
+
     let (session, materials, notes) = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
+        let course_id: i64 = conn
+            .query_row(
+                "SELECT course_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
+
+        check_course_access(&conn, course_id, &auth)?;
+
         let session: SessionItem = conn
             .query_row(
                 "SELECT
                     s.id, s.course_id, s.title, s.summary, s.session_date, s.duration_minutes,
                     s.author_id, u.display_name,
-                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'video'),
-                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'document'),
-                    (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'video' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM materials m WHERE m.session_id = s.id AND m.kind = 'document' AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)),
+                    (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id AND (n.is_private = 0 OR n.author_id = ?2 OR ?3 = 1)),
                     s.created_at, s.updated_at
                  FROM sessions s
                  JOIN users u ON u.id = s.author_id
                  WHERE s.id = ?1",
-                params![session_id],
+                params![session_id, auth.id, is_super],
                 |r| {
                     Ok(SessionItem {
                         id: r.get(0)?,
@@ -503,29 +700,30 @@ pub async fn get_session_handler(
 
         let mut m_stmt = conn
             .prepare(
-                "SELECT m.id, m.session_id, m.course_id, m.title, m.kind, m.original_filename,
-                        m.mime_type, m.size_bytes, m.uploader_id, u.display_name, m.created_at
+                "SELECT m.id, m.session_id, m.course_id, m.title, m.kind, m.is_private,
+                        m.original_filename, m.mime_type, m.size_bytes, m.uploader_id, u.display_name, m.created_at
                  FROM materials m
                  JOIN users u ON u.id = m.uploader_id
-                 WHERE m.session_id = ?1
+                 WHERE m.session_id = ?1 AND (m.is_private = 0 OR m.uploader_id = ?2 OR ?3 = 1)
                  ORDER BY CASE m.kind WHEN 'video' THEN 0 ELSE 1 END, m.created_at DESC",
             )
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let materials: Vec<MaterialItem> = m_stmt
-            .query_map(params![session_id], |r| {
+            .query_map(params![session_id, auth.id, is_super], |r| {
                 Ok(MaterialItem {
                     id: r.get(0)?,
                     session_id: r.get(1)?,
                     course_id: r.get(2)?,
                     title: r.get(3)?,
                     kind: r.get(4)?,
-                    original_filename: r.get(5)?,
-                    mime_type: r.get(6)?,
-                    size_bytes: r.get(7)?,
-                    uploader_id: r.get(8)?,
-                    uploader_name: r.get(9)?,
-                    created_at: r.get(10)?,
+                    is_private: r.get::<_, i64>(5)? != 0,
+                    original_filename: r.get(6)?,
+                    mime_type: r.get(7)?,
+                    size_bytes: r.get(8)?,
+                    uploader_id: r.get(9)?,
+                    uploader_name: r.get(10)?,
+                    created_at: r.get(11)?,
                 })
             })
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -534,38 +732,52 @@ pub async fn get_session_handler(
 
         let mut n_stmt = conn
             .prepare(
-                "SELECT n.id, n.session_id, n.course_id, n.title, n.content,
+                "SELECT n.id, n.session_id, n.course_id, n.title, n.content, n.is_private,
                         n.original_filename, n.mime_type, n.size_bytes,
                         n.author_id, u.display_name, n.created_at, n.updated_at
                  FROM notes n
                  JOIN users u ON u.id = n.author_id
-                 WHERE n.session_id = ?1
+                 WHERE n.session_id = ?1 AND (n.is_private = 0 OR n.author_id = ?2 OR ?3 = 1)
                  ORDER BY n.updated_at DESC",
             )
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
         let notes: Vec<NoteItem> = n_stmt
-            .query_map(params![session_id], |r| {
-                let original_filename: Option<String> = r.get(5)?;
+            .query_map(params![session_id, auth.id, is_super], |r| {
+                let original_filename: Option<String> = r.get(6)?;
                 Ok(NoteItem {
                     id: r.get(0)?,
                     session_id: r.get(1)?,
                     course_id: r.get(2)?,
                     title: r.get(3)?,
                     content: r.get(4)?,
+                    is_private: r.get::<_, i64>(5)? != 0,
                     has_file: original_filename.is_some(),
                     original_filename,
-                    mime_type: r.get(6)?,
-                    size_bytes: r.get(7)?,
-                    author_id: r.get(8)?,
-                    author_name: r.get(9)?,
-                    created_at: r.get(10)?,
-                    updated_at: r.get(11)?,
+                    mime_type: r.get(7)?,
+                    size_bytes: r.get(8)?,
+                    author_id: r.get(9)?,
+                    author_name: r.get(10)?,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
                 })
             })
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
             .filter_map(Result::ok)
             .collect();
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "view_session",
+            Some("session"),
+            Some(session_id),
+            Some(&session.title),
+            &format!("Ouverture séance ({})", session.session_date),
+            ip.as_deref(),
+        );
 
         (session, materials, notes)
     };
@@ -606,10 +818,10 @@ pub async fn update_session_handler(
         )
         .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
 
-    if owner_id != auth.id && !auth.is_admin() {
+    if owner_id != auth.id && !auth.is_super_admin() {
         return Err(api_error(
             StatusCode::FORBIDDEN,
-            "Seul l'auteur ou un administrateur peut modifier cette séance.",
+            "Seul le propriétaire ou le Super-Admin peut modifier cette séance.",
         ));
     }
 
@@ -639,26 +851,28 @@ pub async fn update_session_handler(
 pub async fn delete_session_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(session_id): Path<i64>,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let files_to_delete: Vec<String> = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let owner_id: i64 = conn
+        let (title, owner_id): (String, i64) = conn
             .query_row(
-                "SELECT author_id FROM sessions WHERE id = ?1",
+                "SELECT title, author_id FROM sessions WHERE id = ?1",
                 params![session_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
 
-        if owner_id != auth.id && !auth.is_admin() {
+        if owner_id != auth.id && !auth.is_super_admin() {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
-                "Seul l'auteur ou un administrateur peut supprimer cette séance.",
+                "Seul le propriétaire ou le Super-Admin peut supprimer cette séance.",
             ));
         }
 
@@ -679,6 +893,19 @@ pub async fn delete_session_handler(
         conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "delete_session",
+            Some("session"),
+            Some(session_id),
+            Some(&title),
+            "Séance supprimée",
+            ip.as_deref(),
+        );
+
         files
     };
 
@@ -692,26 +919,32 @@ pub async fn delete_session_handler(
 pub async fn upload_material_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(session_id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let course_id: i64 = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
-        conn.query_row(
-            "SELECT course_id FROM sessions WHERE id = ?1",
-            params![session_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?
+        let cid: i64 = conn
+            .query_row(
+                "SELECT course_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
+        check_course_access(&conn, cid, &auth)?;
+        cid
     };
 
     std::fs::create_dir_all(&state.storage_path)
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let mut custom_title: Option<String> = None;
+    let mut is_private: i64 = 0;
     let mut saved_ids: Vec<i64> = Vec::new();
     let now = Utc::now().to_rfc3339();
 
@@ -726,6 +959,11 @@ pub async fn upload_material_handler(
             if !txt.is_empty() {
                 custom_title = Some(txt);
             }
+            continue;
+        }
+        if field_name == "is_private" {
+            let txt = field.text().await.unwrap_or_default().trim().to_lowercase();
+            is_private = if txt == "true" || txt == "1" { 1 } else { 0 };
             continue;
         }
 
@@ -787,13 +1025,14 @@ pub async fn upload_material_handler(
 
             conn.execute(
                 "INSERT INTO materials
-                    (session_id, course_id, title, kind, original_filename, stored_filename, mime_type, size_bytes, uploader_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    (session_id, course_id, title, kind, is_private, original_filename, stored_filename, mime_type, size_bytes, uploader_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     session_id,
                     course_id,
                     title,
                     kind,
+                    is_private,
                     original_filename,
                     stored_filename,
                     mime_type,
@@ -804,10 +1043,29 @@ pub async fn upload_material_handler(
             )
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-            saved_ids.push(conn.last_insert_rowid());
+            let mid = conn.last_insert_rowid();
+            saved_ids.push(mid);
             let _ = conn.execute(
                 "UPDATE courses SET updated_at = ?1 WHERE id = ?2",
                 params![now, course_id],
+            );
+
+            log_activity(
+                &conn,
+                Some(auth.id),
+                &auth.email,
+                &auth.display_name,
+                "upload_material",
+                Some(kind),
+                Some(mid),
+                Some(&title),
+                &format!(
+                    "{} ({} octets, {})",
+                    original_filename,
+                    size_bytes,
+                    if is_private == 1 { "Privé" } else { "Public" }
+                ),
+                ip.as_deref(),
             );
         }
     }
@@ -916,10 +1174,17 @@ async fn serve_file_with_range(
 
 pub async fn stream_material_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(material_id): Path<i64>,
     headers: HeaderMap,
 ) -> Response {
+    let ip = extract_ip(&headers);
+    let range_hdr = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let should_log_view = range_hdr.is_empty() || range_hdr.starts_with("bytes=0-");
+
     let info = {
         let conn = match state.db.lock() {
             Ok(c) => c,
@@ -927,33 +1192,74 @@ pub async fn stream_material_handler(
                 return api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error").into_response()
             }
         };
-        conn.query_row(
-            "SELECT stored_filename, original_filename, mime_type FROM materials WHERE id = ?1",
+        let row = conn.query_row(
+            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type
+             FROM materials WHERE id = ?1",
             params![material_id],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             },
-        )
+        );
+        match row {
+            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime)) => {
+                if let Err(e) = check_course_access(&conn, cid, &auth) {
+                    return e.into_response();
+                }
+                if !can_access_private(is_priv, uploader_id, &auth) {
+                    return api_error(
+                        StatusCode::FORBIDDEN,
+                        "Cette ressource est privée.",
+                    )
+                    .into_response();
+                }
+                if should_log_view {
+                    log_activity(
+                        &conn,
+                        Some(auth.id),
+                        &auth.email,
+                        &auth.display_name,
+                        "view_material",
+                        Some(&kind),
+                        Some(material_id),
+                        Some(&title),
+                        &format!("Visionnage / lecture ({orig})"),
+                        ip.as_deref(),
+                    );
+                }
+                (stored, orig, mime)
+            }
+            Err(_) => {
+                return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response()
+            }
+        }
     };
 
-    let (stored, orig, mime) = match info {
-        Ok(v) => v,
-        Err(_) => return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response(),
-    };
-
-    serve_file_with_range(state.storage_path.join(stored), &mime, &orig, &headers, false).await
+    serve_file_with_range(
+        state.storage_path.join(info.0),
+        &info.2,
+        &info.1,
+        &headers,
+        false,
+    )
+    .await
 }
 
 pub async fn download_material_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(material_id): Path<i64>,
     headers: HeaderMap,
 ) -> Response {
+    let ip = extract_ip(&headers);
     let info = {
         let conn = match state.db.lock() {
             Ok(c) => c,
@@ -961,55 +1267,160 @@ pub async fn download_material_handler(
                 return api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error").into_response()
             }
         };
-        conn.query_row(
-            "SELECT stored_filename, original_filename, mime_type FROM materials WHERE id = ?1",
+        let row = conn.query_row(
+            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type
+             FROM materials WHERE id = ?1",
             params![material_id],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             },
+        );
+        match row {
+            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime)) => {
+                if let Err(e) = check_course_access(&conn, cid, &auth) {
+                    return e.into_response();
+                }
+                if !can_access_private(is_priv, uploader_id, &auth) {
+                    return api_error(StatusCode::FORBIDDEN, "Cette ressource est privée.")
+                        .into_response();
+                }
+                log_activity(
+                    &conn,
+                    Some(auth.id),
+                    &auth.email,
+                    &auth.display_name,
+                    "download_material",
+                    Some(&kind),
+                    Some(material_id),
+                    Some(&title),
+                    &format!("Téléchargement ({orig})"),
+                    ip.as_deref(),
+                );
+                (stored, orig, mime)
+            }
+            Err(_) => {
+                return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response()
+            }
+        }
+    };
+
+    serve_file_with_range(
+        state.storage_path.join(info.0),
+        &info.2,
+        &info.1,
+        &headers,
+        true,
+    )
+    .await
+}
+
+pub async fn toggle_material_privacy_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(material_id): Path<i64>,
+    Json(payload): Json<TogglePrivacyPayload>,
+) -> ApiResult {
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+    let (title, kind, owner_id): (String, String, i64) = conn
+        .query_row(
+            "SELECT title, kind, uploader_id FROM materials WHERE id = ?1",
+            params![material_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-    };
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Ressource introuvable."))?;
 
-    let (stored, orig, mime) = match info {
-        Ok(v) => v,
-        Err(_) => return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response(),
-    };
+    if owner_id != auth.id && !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Seul le propriétaire ou le Super-Admin peut modifier la visibilité.",
+        ));
+    }
 
-    serve_file_with_range(state.storage_path.join(stored), &mime, &orig, &headers, true).await
+    let priv_val: i64 = if payload.is_private { 1 } else { 0 };
+    conn.execute(
+        "UPDATE materials SET is_private = ?1 WHERE id = ?2",
+        params![priv_val, material_id],
+    )
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "toggle_privacy",
+        Some(&kind),
+        Some(material_id),
+        Some(&title),
+        if payload.is_private {
+            "Ressource passée en Privé"
+        } else {
+            "Ressource passée en Public"
+        },
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true, "is_private": payload.is_private })))
 }
 
 pub async fn delete_material_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(material_id): Path<i64>,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let stored = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let (owner_id, stored_filename): (i64, String) = conn
+        let (title, kind, owner_id, stored_filename): (String, String, i64, String) = conn
             .query_row(
-                "SELECT uploader_id, stored_filename FROM materials WHERE id = ?1",
+                "SELECT title, kind, uploader_id, stored_filename FROM materials WHERE id = ?1",
                 params![material_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Ressource introuvable."))?;
 
-        if owner_id != auth.id && !auth.is_admin() {
+        if owner_id != auth.id && !auth.is_super_admin() {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
-                "Seul l'auteur ou un administrateur peut supprimer cette ressource.",
+                "Seul le propriétaire ou le Super-Admin peut supprimer cette ressource.",
             ));
         }
 
         conn.execute("DELETE FROM materials WHERE id = ?1", params![material_id])
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "delete_material",
+            Some(&kind),
+            Some(material_id),
+            Some(&title),
+            "Ressource supprimée",
+            ip.as_deref(),
+        );
 
         stored_filename
     };
@@ -1021,6 +1432,7 @@ pub async fn delete_material_handler(
 pub async fn create_note_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(session_id): Path<i64>,
     Json(payload): Json<NotePayload>,
 ) -> ApiResult {
@@ -1029,7 +1441,9 @@ pub async fn create_note_handler(
     if title.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "Le titre de la note est requis."));
     }
+    let is_private: i64 = if payload.is_private.unwrap_or(false) { 1 } else { 0 };
     let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
 
     let id = {
         let conn = state
@@ -1045,10 +1459,12 @@ pub async fn create_note_handler(
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
 
+        check_course_access(&conn, course_id, &auth)?;
+
         conn.execute(
-            "INSERT INTO notes (session_id, course_id, title, content, author_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![session_id, course_id, title, content, auth.id, now],
+            "INSERT INTO notes (session_id, course_id, title, content, is_private, author_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![session_id, course_id, title, content, is_private, auth.id, now],
         )
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -1056,6 +1472,23 @@ pub async fn create_note_handler(
         let _ = conn.execute(
             "UPDATE courses SET updated_at = ?1 WHERE id = ?2",
             params![now, course_id],
+        );
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "create_note",
+            Some("note"),
+            Some(new_id),
+            Some(&title),
+            if is_private == 1 {
+                "Note créée (Privée)"
+            } else {
+                "Note créée (Publique)"
+            },
+            ip.as_deref(),
         );
         new_id
     };
@@ -1066,20 +1499,25 @@ pub async fn create_note_handler(
 pub async fn upload_note_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(session_id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let course_id: i64 = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
-        conn.query_row(
-            "SELECT course_id FROM sessions WHERE id = ?1",
-            params![session_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?
+        let cid: i64 = conn
+            .query_row(
+                "SELECT course_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| api_error(StatusCode::NOT_FOUND, "Séance introuvable."))?;
+        check_course_access(&conn, cid, &auth)?;
+        cid
     };
 
     std::fs::create_dir_all(&state.storage_path)
@@ -1087,6 +1525,7 @@ pub async fn upload_note_handler(
 
     let mut title_opt: Option<String> = None;
     let mut content_text = String::new();
+    let mut is_private: i64 = 0;
     let mut uploaded: Option<(String, String, String, i64)> = None;
 
     while let Some(field) = multipart
@@ -1103,6 +1542,10 @@ pub async fn upload_note_handler(
             }
             "content" => {
                 content_text = field.text().await.unwrap_or_default();
+            }
+            "is_private" => {
+                let txt = field.text().await.unwrap_or_default().trim().to_lowercase();
+                is_private = if txt == "true" || txt == "1" { 1 } else { 0 };
             }
             "file" => {
                 let raw_name = field
@@ -1143,11 +1586,8 @@ pub async fn upload_note_handler(
                         .await
                         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-                    // Auto-populate preview content for plain text/markdown notes
                     if content_text.trim().is_empty()
-                        && (mime_type.starts_with("text/")
-                            || ext == ".md"
-                            || ext == ".txt")
+                        && (mime_type.starts_with("text/") || ext == ".md" || ext == ".txt")
                     {
                         if let Ok(s) = std::str::from_utf8(&bytes) {
                             content_text = s.chars().take(50_000).collect();
@@ -1179,13 +1619,26 @@ pub async fn upload_note_handler(
 
         conn.execute(
             "INSERT INTO notes
-                (session_id, course_id, title, content, original_filename, stored_filename, mime_type, size_bytes, author_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-            params![session_id, course_id, title, content_text, orig, stored, mime, size, auth.id, now],
+                (session_id, course_id, title, content, is_private, original_filename, stored_filename, mime_type, size_bytes, author_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            params![session_id, course_id, title, content_text, is_private, orig, stored, mime, size, auth.id, now],
         )
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-        conn.last_insert_rowid()
+        let nid = conn.last_insert_rowid();
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "upload_note",
+            Some("note"),
+            Some(nid),
+            Some(&title),
+            &format!("{orig} ({size} octets)"),
+            ip.as_deref(),
+        );
+        nid
     };
 
     Ok(Json(json!({ "id": id, "ok": true })))
@@ -1208,36 +1661,97 @@ pub async fn update_note_handler(
         .lock()
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-    let owner_id: i64 = conn
+    let (owner_id, current_private): (i64, i64) = conn
         .query_row(
-            "SELECT author_id FROM notes WHERE id = ?1",
+            "SELECT author_id, is_private FROM notes WHERE id = ?1",
             params![note_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| api_error(StatusCode::NOT_FOUND, "Note introuvable."))?;
 
-    if owner_id != auth.id && !auth.is_admin() {
+    if owner_id != auth.id && !auth.is_super_admin() {
         return Err(api_error(
             StatusCode::FORBIDDEN,
-            "Seul l'auteur ou un administrateur peut modifier cette note.",
+            "Seul le propriétaire ou le Super-Admin peut modifier cette note.",
         ));
     }
 
+    let next_private: i64 = payload
+        .is_private
+        .map(|b| if b { 1 } else { 0 })
+        .unwrap_or(current_private);
+
     conn.execute(
-        "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-        params![title, payload.content, now, note_id],
+        "UPDATE notes SET title = ?1, content = ?2, is_private = ?3, updated_at = ?4 WHERE id = ?5",
+        params![title, payload.content, next_private, now, note_id],
     )
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(json!({ "ok": true })))
 }
 
+pub async fn toggle_note_privacy_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(note_id): Path<i64>,
+    Json(payload): Json<TogglePrivacyPayload>,
+) -> ApiResult {
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+    let (title, owner_id): (String, i64) = conn
+        .query_row(
+            "SELECT title, author_id FROM notes WHERE id = ?1",
+            params![note_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Note introuvable."))?;
+
+    if owner_id != auth.id && !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Seul le propriétaire ou le Super-Admin peut modifier la visibilité de cette note.",
+        ));
+    }
+
+    let priv_val: i64 = if payload.is_private { 1 } else { 0 };
+    conn.execute(
+        "UPDATE notes SET is_private = ?1, updated_at = ?2 WHERE id = ?3",
+        params![priv_val, Utc::now().to_rfc3339(), note_id],
+    )
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "toggle_privacy",
+        Some("note"),
+        Some(note_id),
+        Some(&title),
+        if payload.is_private {
+            "Note passée en Privée"
+        } else {
+            "Note passée en Publique"
+        },
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true, "is_private": payload.is_private })))
+}
+
 pub async fn download_note_handler(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(note_id): Path<i64>,
     headers: HeaderMap,
 ) -> Response {
+    let ip = extract_ip(&headers);
     let row = {
         let conn = match state.db.lock() {
             Ok(c) => c,
@@ -1245,26 +1759,53 @@ pub async fn download_note_handler(
                 return api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error").into_response()
             }
         };
-        conn.query_row(
-            "SELECT title, content, original_filename, stored_filename, mime_type FROM notes WHERE id = ?1",
+        let res = conn.query_row(
+            "SELECT course_id, author_id, is_private, title, content, original_filename, stored_filename, mime_type
+             FROM notes WHERE id = ?1",
             params![note_id],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             },
-        )
+        );
+        match res {
+            Ok((cid, owner_id, is_priv, title, content, orig, stored, mime)) => {
+                if let Err(e) = check_course_access(&conn, cid, &auth) {
+                    return e.into_response();
+                }
+                if !can_access_private(is_priv, owner_id, &auth) {
+                    return api_error(StatusCode::FORBIDDEN, "Cette note est privée.")
+                        .into_response();
+                }
+                log_activity(
+                    &conn,
+                    Some(auth.id),
+                    &auth.email,
+                    &auth.display_name,
+                    "download_note",
+                    Some("note"),
+                    Some(note_id),
+                    Some(&title),
+                    orig.as_deref().unwrap_or("Export Markdown"),
+                    ip.as_deref(),
+                );
+                (title, content, orig, stored, mime)
+            }
+            Err(_) => {
+                return api_error(StatusCode::NOT_FOUND, "Note introuvable.").into_response()
+            }
+        }
     };
 
-    let (title, content, orig, stored, mime) = match row {
-        Ok(v) => v,
-        Err(_) => return api_error(StatusCode::NOT_FOUND, "Note introuvable.").into_response(),
-    };
-
+    let (title, content, orig, stored, mime) = row;
     if let (Some(stored_name), Some(orig_name)) = (stored, orig) {
         let mime_str = mime.unwrap_or_else(|| "application/octet-stream".to_string());
         return serve_file_with_range(
@@ -1293,31 +1834,46 @@ pub async fn download_note_handler(
 pub async fn delete_note_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(note_id): Path<i64>,
 ) -> ApiResult {
+    let ip = extract_ip(&headers);
     let stored_opt = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let (owner_id, stored_filename): (i64, Option<String>) = conn
+        let (title, owner_id, stored_filename): (String, i64, Option<String>) = conn
             .query_row(
-                "SELECT author_id, stored_filename FROM notes WHERE id = ?1",
+                "SELECT title, author_id, stored_filename FROM notes WHERE id = ?1",
                 params![note_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Note introuvable."))?;
 
-        if owner_id != auth.id && !auth.is_admin() {
+        if owner_id != auth.id && !auth.is_super_admin() {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
-                "Seul l'auteur ou un administrateur peut supprimer cette note.",
+                "Seul le propriétaire ou le Super-Admin peut supprimer cette note.",
             ));
         }
 
         conn.execute("DELETE FROM notes WHERE id = ?1", params![note_id])
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "delete_note",
+            Some("note"),
+            Some(note_id),
+            Some(&title),
+            "Note supprimée",
+            ip.as_deref(),
+        );
 
         stored_filename
     };
@@ -1327,4 +1883,309 @@ pub async fn delete_note_handler(
     }
 
     Ok(Json(json!({ "ok": true })))
+}
+
+// ============================================================================
+// SUPER-ADMIN MANAGEMENT (Users, Courses, Activity Logs)
+// ============================================================================
+
+#[derive(Deserialize)]
+pub struct LogsQuery {
+    pub action: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn admin_logs_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(query): Query<LogsQuery>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let action = query.action.unwrap_or_default().trim().to_string();
+    let q = query.q.unwrap_or_default().trim().to_lowercase();
+    let limit = query.limit.unwrap_or(250).clamp(1, 1000);
+
+    let logs: Vec<ActivityLogItem> = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, user_email, user_name, action, target_type, target_id,
+                        target_title, details, ip_address, created_at
+                 FROM activity_logs
+                 ORDER BY id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let res: Vec<ActivityLogItem> = stmt
+            .query_map(params![limit], |r| {
+                Ok(ActivityLogItem {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    user_email: r.get(2)?,
+                    user_name: r.get(3)?,
+                    action: r.get(4)?,
+                    target_type: r.get(5)?,
+                    target_id: r.get(6)?,
+                    target_title: r.get(7)?,
+                    details: r.get(8)?,
+                    ip_address: r.get(9)?,
+                    created_at: r.get(10)?,
+                })
+            })
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .filter_map(Result::ok)
+            .filter(|l| {
+                let match_action = action.is_empty() || action == "all" || l.action == action;
+                let match_q = q.is_empty()
+                    || l.user_name.to_lowercase().contains(&q)
+                    || l.user_email.to_lowercase().contains(&q)
+                    || l.action.to_lowercase().contains(&q)
+                    || l.details.to_lowercase().contains(&q)
+                    || l.target_title
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q);
+                match_action && match_q
+            })
+            .collect();
+        res
+    };
+
+    Ok(Json(json!({ "logs": logs })))
+}
+
+pub async fn admin_users_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let users: Vec<AdminUserSummary> = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT
+                    u.id, u.email, u.display_name, u.role, u.created_at, u.last_login_at,
+                    (SELECT COUNT(*) FROM courses c WHERE c.author_id = u.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.uploader_id = u.id),
+                    (SELECT COUNT(*) FROM notes n WHERE n.author_id = u.id)
+                 FROM users u
+                 ORDER BY u.id ASC",
+            )
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let res: Vec<AdminUserSummary> = stmt
+            .query_map([], |r| {
+                Ok(AdminUserSummary {
+                    id: r.get(0)?,
+                    email: r.get(1)?,
+                    display_name: r.get(2)?,
+                    role: r.get(3)?,
+                    created_at: r.get(4)?,
+                    last_login_at: r.get(5)?,
+                    course_count: r.get(6)?,
+                    material_count: r.get(7)?,
+                    note_count: r.get(8)?,
+                })
+            })
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .filter_map(Result::ok)
+            .collect();
+        res
+    };
+
+    Ok(Json(json!({ "users": users })))
+}
+
+pub async fn admin_update_user_role_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(user_id): Path<i64>,
+    Json(payload): Json<UpdateRolePayload>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let role = payload.role.trim();
+    if !matches!(role, "super-admin" | "admin" | "member") {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Rôle invalide."));
+    }
+
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+    let (target_email, target_name): (String, String) = conn
+        .query_row(
+            "SELECT email, display_name FROM users WHERE id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Utilisateur introuvable."))?;
+
+    conn.execute(
+        "UPDATE users SET role = ?1 WHERE id = ?2",
+        params![role, user_id],
+    )
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "update_user_role",
+        Some("user"),
+        Some(user_id),
+        Some(&target_name),
+        &format!("Rôle de {target_email} changé en {role}"),
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_delete_user_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(user_id): Path<i64>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+    if user_id == auth.id {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Vous ne pouvez pas supprimer votre propre compte.",
+        ));
+    }
+
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+    let (target_email, target_name): (String, String) = conn
+        .query_row(
+            "SELECT email, display_name FROM users WHERE id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| api_error(StatusCode::NOT_FOUND, "Utilisateur introuvable."))?;
+
+    conn.execute("DELETE FROM users WHERE id = ?1", params![user_id])
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "delete_user",
+        Some("user"),
+        Some(user_id),
+        Some(&target_name),
+        &format!("Compte supprimé ({target_email})"),
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn admin_courses_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let courses: Vec<CourseSummary> = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT
+                    c.id, c.title, c.description, c.category, c.level, c.cover_color,
+                    c.is_private, c.author_id, u.display_name,
+                    (SELECT COUNT(*) FROM sessions s WHERE s.course_id = c.id),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'video'),
+                    (SELECT COUNT(*) FROM materials m WHERE m.course_id = c.id AND m.kind = 'document'),
+                    (SELECT COUNT(*) FROM notes n WHERE n.course_id = c.id),
+                    (SELECT MAX(s.session_date) FROM sessions s WHERE s.course_id = c.id),
+                    c.created_at, c.updated_at
+                 FROM courses c
+                 JOIN users u ON u.id = c.author_id
+                 ORDER BY c.updated_at DESC",
+            )
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let res: Vec<CourseSummary> = stmt
+            .query_map([], |r| {
+                Ok(CourseSummary {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    description: r.get(2)?,
+                    category: r.get(3)?,
+                    level: r.get(4)?,
+                    cover_color: r.get(5)?,
+                    is_private: r.get::<_, i64>(6)? != 0,
+                    author_id: r.get(7)?,
+                    author_name: r.get(8)?,
+                    session_count: r.get(9)?,
+                    video_count: r.get(10)?,
+                    document_count: r.get(11)?,
+                    note_count: r.get(12)?,
+                    latest_session_date: r.get(13)?,
+                    created_at: r.get(14)?,
+                    updated_at: r.get(15)?,
+                })
+            })
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .filter_map(Result::ok)
+            .collect();
+        res
+    };
+
+    Ok(Json(json!({ "courses": courses })))
 }

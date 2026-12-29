@@ -54,6 +54,7 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             password_hash TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'member',
             sso_subject TEXT,
+            last_login_at TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -64,6 +65,26 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS activity_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            user_email TEXT NOT NULL,
+            user_name TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_type TEXT,
+            target_id INTEGER,
+            target_title TEXT,
+            details TEXT NOT NULL DEFAULT '',
+            ip_address TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_logs_created_at
+            ON activity_logs(created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_logs_action
+            ON activity_logs(action);
+
         CREATE TABLE IF NOT EXISTS courses (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
@@ -71,6 +92,7 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             category TEXT NOT NULL DEFAULT 'Général',
             level TEXT NOT NULL DEFAULT 'Intermédiaire',
             cover_color TEXT NOT NULL DEFAULT '#c98a3a',
+            is_private INTEGER NOT NULL DEFAULT 0,
             author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -97,6 +119,7 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
             kind TEXT NOT NULL,
+            is_private INTEGER NOT NULL DEFAULT 0,
             original_filename TEXT NOT NULL,
             stored_filename TEXT NOT NULL,
             mime_type TEXT NOT NULL,
@@ -113,6 +136,7 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
             content TEXT NOT NULL DEFAULT '',
+            is_private INTEGER NOT NULL DEFAULT 0,
             original_filename TEXT,
             stored_filename TEXT,
             mime_type TEXT,
@@ -127,10 +151,56 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
     )
     .map_err(|e| format!("Failed creating schema: {e}"))?;
 
-    // Safe migration if upgrading an existing DB
+    // Safe migrations for existing databases
     let _ = conn.execute("ALTER TABLE users ADD COLUMN sso_subject TEXT", []);
+    let _ = conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE courses ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE materials ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE notes ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
 
     Ok(conn)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn log_activity(
+    conn: &Connection,
+    user_id: Option<i64>,
+    user_email: &str,
+    user_name: &str,
+    action: &str,
+    target_type: Option<&str>,
+    target_id: Option<i64>,
+    target_title: Option<&str>,
+    details: &str,
+    ip_address: Option<&str>,
+) {
+    let now = Utc::now().to_rfc3339();
+    let _ = conn.execute(
+        "INSERT INTO activity_logs
+            (user_id, user_email, user_name, action, target_type, target_id, target_title, details, ip_address, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            user_id,
+            user_email,
+            user_name,
+            action,
+            target_type,
+            target_id,
+            target_title,
+            details,
+            ip_address,
+            now
+        ],
+    );
 }
 
 pub fn seed_demo_if_empty(conn: &Connection) -> Result<(), String> {

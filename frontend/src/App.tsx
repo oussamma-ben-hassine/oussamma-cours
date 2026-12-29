@@ -5,12 +5,15 @@ import {
   FileText,
   Film,
   GraduationCap,
+  Lock,
   LogOut,
   Plus,
   Search,
+  Shield,
   StickyNote,
 } from 'lucide-react';
 import { api, formatDateFr, getToken, setToken } from './api';
+import { AdminPanel } from './components/AdminPanel';
 import { AuthView } from './components/AuthView';
 import { CourseDetail } from './components/CourseDetail';
 import { CourseModal } from './components/CourseModal';
@@ -43,6 +46,7 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState('Toutes');
   const [loadingCourses, setLoadingCourses] = useState(false);
 
+  const [view, setView] = useState<'catalog' | 'course' | 'admin'>('catalog');
   const [activeCourseId, setActiveCourseId] = useState<number | null>(null);
   const [showCreateCourse, setShowCreateCourse] = useState(false);
 
@@ -106,11 +110,11 @@ export default function App() {
   }, [user, search, selectedCategory]);
 
   useEffect(() => {
-    if (user && activeCourseId === null) {
+    if (user && view === 'catalog') {
       const timer = setTimeout(loadCourses, 150);
       return () => clearTimeout(timer);
     }
-  }, [user, activeCourseId, loadCourses]);
+  }, [user, view, loadCourses]);
 
   function handleThemeChange(next: string) {
     setTheme(next);
@@ -121,6 +125,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setActiveCourseId(null);
+    setView('catalog');
   }
 
   if (bootLoading) {
@@ -137,10 +142,20 @@ export default function App() {
           setSsoError('');
           setUser(u);
           setActiveCourseId(null);
+          setView('catalog');
         }}
       />
     );
   }
+
+  const isSuperAdmin = user.role === 'super-admin';
+  const canCreateCourse = user.role === 'admin' || isSuperAdmin;
+  const roleLabel =
+    user.role === 'super-admin'
+      ? 'Super-Admin'
+      : user.role === 'admin'
+        ? 'Admin'
+        : 'Membre';
 
   return (
     <div>
@@ -150,7 +165,10 @@ export default function App() {
           <button
             type="button"
             className="brand"
-            onClick={() => setActiveCourseId(null)}
+            onClick={() => {
+              setActiveCourseId(null);
+              setView('catalog');
+            }}
           >
             <div className="brand-mark">
               <GraduationCap size={20} />
@@ -162,6 +180,16 @@ export default function App() {
           </button>
 
           <div className="topbar-actions">
+            {isSuperAdmin && (
+              <button
+                type="button"
+                className={`btn btn-sm ${view === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => setView(view === 'admin' ? 'catalog' : 'admin')}
+              >
+                <Shield size={15} /> Administration
+              </button>
+            )}
+
             <select
               className="theme-select"
               value={theme}
@@ -175,11 +203,17 @@ export default function App() {
               ))}
             </select>
 
-            <div className="user-pill">
+            <div className="user-pill" title={`Rôle : ${roleLabel}`}>
               <span className="user-avatar">
                 {user.display_name.slice(0, 1).toUpperCase()}
               </span>
               <span>{user.display_name}</span>
+              <span
+                className={`tag ${isSuperAdmin ? 'tag-private' : user.role === 'admin' ? 'tag-info' : 'tag-neutral'}`}
+                style={{ padding: '0.1rem 0.45rem', fontSize: '0.68rem' }}
+              >
+                {roleLabel}
+              </span>
             </div>
 
             <button
@@ -197,14 +231,27 @@ export default function App() {
 
       {/* Main Content */}
       <main className="container">
-        {activeCourseId !== null ? (
+        {view === 'admin' && isSuperAdmin ? (
+          <AdminPanel
+            currentUser={user}
+            onBack={() => setView('catalog')}
+            onOpenCourse={(cid) => {
+              setActiveCourseId(cid);
+              setView('course');
+            }}
+          />
+        ) : view === 'course' && activeCourseId !== null ? (
           <CourseDetail
             courseId={activeCourseId}
             currentUser={user}
             maxUploadMb={maxUploadMb}
-            onBack={() => setActiveCourseId(null)}
+            onBack={() => {
+              setActiveCourseId(null);
+              setView('catalog');
+            }}
             onDeleted={() => {
               setActiveCourseId(null);
+              setView('catalog');
               loadCourses();
             }}
           />
@@ -218,13 +265,15 @@ export default function App() {
                   vidéos en streaming et téléchargez les documents et notes.
                 </p>
               </div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setShowCreateCourse(true)}
-              >
-                <Plus size={18} /> Nouveau cours
-              </button>
+              {canCreateCourse && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setShowCreateCourse(true)}
+                >
+                  <Plus size={18} /> Nouveau cours
+                </button>
+              )}
             </div>
 
             <div className="toolbar">
@@ -262,15 +311,19 @@ export default function App() {
                 <p style={{ maxWidth: 420, fontSize: '0.9rem' }}>
                   {search || selectedCategory !== 'Toutes'
                     ? 'Essayez de modifier votre recherche ou le filtre de catégorie.'
-                    : 'Commencez par créer votre premier cours pour y ajouter des séances, vidéos, documents et notes.'}
+                    : canCreateCourse
+                      ? 'Commencez par créer votre premier cours pour y ajouter des séances, vidéos, documents et notes.'
+                      : 'Aucun cours public n’est encore disponible. Revenez bientôt !'}
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => setShowCreateCourse(true)}
-                >
-                  <Plus size={16} /> Créer un cours
-                </button>
+                {canCreateCourse && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowCreateCourse(true)}
+                  >
+                    <Plus size={16} /> Créer un cours
+                  </button>
+                )}
               </div>
             ) : (
               <div className="course-grid">
@@ -278,14 +331,24 @@ export default function App() {
                   <article
                     key={c.id}
                     className="course-card"
-                    onClick={() => setActiveCourseId(c.id)}
+                    onClick={() => {
+                      setActiveCourseId(c.id);
+                      setView('course');
+                    }}
                   >
                     <div
                       className="course-cover"
                       style={{ backgroundColor: c.cover_color || '#c98a3a' }}
                     >
                       <span className="badge-glass">{c.category}</span>
-                      <span className="badge-glass">{c.level}</span>
+                      <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
+                        {c.is_private && (
+                          <span className="badge-glass" style={{ background: 'rgba(220,38,38,0.82)' }}>
+                            <Lock size={11} /> Privé
+                          </span>
+                        )}
+                        <span className="badge-glass">{c.level}</span>
+                      </div>
                     </div>
 
                     <div className="course-body">
@@ -331,6 +394,7 @@ export default function App() {
             setShowCreateCourse(false);
             if (newId) {
               setActiveCourseId(newId);
+              setView('course');
             } else {
               loadCourses();
             }

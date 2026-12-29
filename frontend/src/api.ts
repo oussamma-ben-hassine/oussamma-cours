@@ -1,4 +1,6 @@
 import type {
+  ActivityLogItem,
+  AdminUserSummary,
   BootstrapInfo,
   CourseSummary,
   MaterialItem,
@@ -72,6 +74,7 @@ export const api = {
     category: string;
     level: string;
     cover_color: string;
+    is_private: boolean;
   }) =>
     request<{ id: number; ok: boolean }>('/api/courses', {
       method: 'POST',
@@ -89,11 +92,18 @@ export const api = {
       category: string;
       level: string;
       cover_color: string;
+      is_private: boolean;
     },
   ) =>
     request<{ ok: boolean }>(`/api/courses/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  toggleCoursePrivacy: (id: number, is_private: boolean) =>
+    request<{ ok: boolean; is_private: boolean }>(`/api/courses/${id}/privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_private }),
     }),
 
   deleteCourse: (id: number) =>
@@ -139,11 +149,13 @@ export const api = {
     sessionId: number,
     files: File[],
     title: string,
+    isPrivate: boolean,
     onProgress: (pct: number) => void,
   ): Promise<{ ok: boolean; ids: number[] }> => {
     return new Promise((resolve, reject) => {
       const fd = new FormData();
       if (title.trim()) fd.append('title', title.trim());
+      fd.append('is_private', isPrivate ? 'true' : 'false');
       files.forEach((f) => fd.append('file', f));
 
       const xhr = new XMLHttpRequest();
@@ -173,18 +185,28 @@ export const api = {
     });
   },
 
+  toggleMaterialPrivacy: (id: number, is_private: boolean) =>
+    request<{ ok: boolean; is_private: boolean }>(`/api/materials/${id}/privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_private }),
+    }),
+
   deleteMaterial: (id: number) =>
     request<{ ok: boolean }>(`/api/materials/${id}`, { method: 'DELETE' }),
 
-  createNote: (sessionId: number, payload: { title: string; content: string }) =>
+  createNote: (
+    sessionId: number,
+    payload: { title: string; content: string; is_private: boolean },
+  ) =>
     request<{ id: number; ok: boolean }>(`/api/sessions/${sessionId}/notes`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  uploadNoteFile: (sessionId: number, file: File, title: string) => {
+  uploadNoteFile: (sessionId: number, file: File, title: string, isPrivate: boolean) => {
     const fd = new FormData();
     if (title.trim()) fd.append('title', title.trim());
+    fd.append('is_private', isPrivate ? 'true' : 'false');
     fd.append('file', file);
     return request<{ id: number; ok: boolean }>(`/api/sessions/${sessionId}/notes/upload`, {
       method: 'POST',
@@ -192,14 +214,45 @@ export const api = {
     });
   },
 
-  updateNote: (id: number, payload: { title: string; content: string }) =>
+  updateNote: (
+    id: number,
+    payload: { title: string; content: string; is_private: boolean },
+  ) =>
     request<{ ok: boolean }>(`/api/notes/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
+  toggleNotePrivacy: (id: number, is_private: boolean) =>
+    request<{ ok: boolean; is_private: boolean }>(`/api/notes/${id}/privacy`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_private }),
+    }),
+
   deleteNote: (id: number) =>
     request<{ ok: boolean }>(`/api/notes/${id}`, { method: 'DELETE' }),
+
+  // Super-Admin
+  adminLogs: (action = 'all', q = '', limit = 300) => {
+    const params = new URLSearchParams();
+    if (action && action !== 'all') params.set('action', action);
+    if (q.trim()) params.set('q', q.trim());
+    params.set('limit', String(limit));
+    return request<{ logs: ActivityLogItem[] }>(`/api/admin/logs?${params.toString()}`);
+  },
+
+  adminUsers: () => request<{ users: AdminUserSummary[] }>('/api/admin/users'),
+
+  adminUpdateUserRole: (id: number, role: string) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}/role`, {
+      method: 'PUT',
+      body: JSON.stringify({ role }),
+    }),
+
+  adminDeleteUser: (id: number) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: 'DELETE' }),
+
+  adminCourses: () => request<{ courses: CourseSummary[] }>('/api/admin/courses'),
 };
 
 export function materialStreamUrl(id: number): string {
@@ -237,5 +290,19 @@ export function formatDateFr(isoDate: string | null | undefined): string {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
+  });
+}
+
+export function formatDateTimeFr(isoDate: string | null | undefined): string {
+  if (!isoDate) return '—';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return d.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
   });
 }

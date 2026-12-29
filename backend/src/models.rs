@@ -26,7 +26,35 @@ pub struct UserPublic {
     pub id: i64,
     pub email: String,
     pub display_name: String,
+    pub role: String, // "super-admin" | "admin" | "member"
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUserSummary {
+    pub id: i64,
+    pub email: String,
+    pub display_name: String,
     pub role: String,
+    pub created_at: String,
+    pub last_login_at: Option<String>,
+    pub course_count: i64,
+    pub material_count: i64,
+    pub note_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityLogItem {
+    pub id: i64,
+    pub user_id: Option<i64>,
+    pub user_email: String,
+    pub user_name: String,
+    pub action: String,
+    pub target_type: Option<String>,
+    pub target_id: Option<i64>,
+    pub target_title: Option<String>,
+    pub details: String,
+    pub ip_address: Option<String>,
     pub created_at: String,
 }
 
@@ -38,6 +66,7 @@ pub struct CourseSummary {
     pub category: String,
     pub level: String,
     pub cover_color: String,
+    pub is_private: bool,
     pub author_id: i64,
     pub author_name: String,
     pub session_count: i64,
@@ -73,6 +102,7 @@ pub struct MaterialItem {
     pub course_id: i64,
     pub title: String,
     pub kind: String, // "video" | "document"
+    pub is_private: bool,
     pub original_filename: String,
     pub mime_type: String,
     pub size_bytes: i64,
@@ -88,6 +118,7 @@ pub struct NoteItem {
     pub course_id: i64,
     pub title: String,
     pub content: String,
+    pub is_private: bool,
     pub has_file: bool,
     pub original_filename: Option<String>,
     pub mime_type: Option<String>,
@@ -118,6 +149,7 @@ pub struct CoursePayload {
     pub category: Option<String>,
     pub level: Option<String>,
     pub cover_color: Option<String>,
+    pub is_private: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,4 +164,15 @@ pub struct SessionPayload {
 pub struct NotePayload {
     pub title: String,
     pub content: String,
+    pub is_private: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateRolePayload {
+    pub role: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TogglePrivacyPayload {
+    pub is_private: bool,
 }

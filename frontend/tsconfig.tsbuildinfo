@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/AuthView.tsx","./src/components/CourseDetail.tsx","./src/components/CourseModal.tsx","./src/components/SessionModal.tsx"],"version":"5.7.3"}
+{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/AdminPanel.tsx","./src/components/AuthView.tsx","./src/components/CourseDetail.tsx","./src/components/CourseModal.tsx","./src/components/SessionModal.tsx"],"version":"5.7.3"}

@@ -12,11 +12,39 @@ export interface BootstrapInfo {
   max_upload_mb: number;
 }
 
+export type UserRole = 'super-admin' | 'admin' | 'member';
+
 export interface User {
   id: number;
   email: string;
   display_name: string;
-  role: 'admin' | 'member' | string;
+  role: UserRole | string;
+  created_at: string;
+}
+
+export interface AdminUserSummary {
+  id: number;
+  email: string;
+  display_name: string;
+  role: UserRole | string;
+  created_at: string;
+  last_login_at: string | null;
+  course_count: number;
+  material_count: number;
+  note_count: number;
+}
+
+export interface ActivityLogItem {
+  id: number;
+  user_id: number | null;
+  user_email: string;
+  user_name: string;
+  action: string;
+  target_type: string | null;
+  target_id: number | null;
+  target_title: string | null;
+  details: string;
+  ip_address: string | null;
   created_at: string;
 }
 
@@ -27,6 +55,7 @@ export interface CourseSummary {
   category: string;
   level: string;
   cover_color: string;
+  is_private: boolean;
   author_id: number;
   author_name: string;
   session_count: number;
@@ -60,6 +89,7 @@ export interface MaterialItem {
   course_id: number;
   title: string;
   kind: 'video' | 'document';
+  is_private: boolean;
   original_filename: string;
   mime_type: string;
   size_bytes: number;
@@ -74,6 +104,7 @@ export interface NoteItem {
   course_id: number;
   title: string;
   content: string;
+  is_private: boolean;
   has_file: boolean;
   original_filename: string | null;
   mime_type: string | null;

@@ -4,23 +4,42 @@ use argon2::{
 };
 use axum::{
     extract::{FromRequestParts, Query, State},
-    http::{request::Parts, StatusCode},
+    http::{request::Parts, HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect, Response},
     Json,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
-use rand_core::OsRng;
-use rusqlite::params;
+use rand_core::{OsRng, RngCore};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::{
-    db::AppState,
+    db::{log_activity, AppState},
     models::{LoginPayload, RegisterPayload, UserPublic},
 };
 
 pub fn api_error(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<serde_json::Value>) {
     (status, Json(json!({ "error": msg.into() })))
+}
+
+pub fn extract_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
@@ -60,8 +79,12 @@ pub struct AuthUser {
 }
 
 impl AuthUser {
+    pub fn is_super_admin(&self) -> bool {
+        self.role == "super-admin"
+    }
+
     pub fn is_admin(&self) -> bool {
-        self.role == "admin"
+        self.role == "admin" || self.role == "super-admin"
     }
 }
 
@@ -117,17 +140,34 @@ impl FromRequestParts<AppState> for AuthUser {
         )
         .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Session invalide ou expirée."))?;
 
-        Ok(AuthUser {
-            id: decoded.claims.sub,
-            email: decoded.claims.email,
-            display_name: decoded.claims.display_name,
-            role: decoded.claims.role,
-        })
+        // Always read live role & identity from DB so admin role changes take effect immediately
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+        let user = conn
+            .query_row(
+                "SELECT id, email, display_name, role FROM users WHERE id = ?1",
+                params![decoded.claims.sub],
+                |r| {
+                    Ok(AuthUser {
+                        id: r.get(0)?,
+                        email: r.get(1)?,
+                        display_name: r.get(2)?,
+                        role: r.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "Utilisateur introuvable."))?;
+
+        Ok(user)
     }
 }
 
 pub async fn register_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<RegisterPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.allow_registration {
@@ -160,6 +200,7 @@ pub async fn register_handler(
     let pw_hash = hash_password(&password)
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
 
     let user = {
         let conn = state
@@ -184,17 +225,35 @@ pub async fn register_handler(
         let total_users: i64 = conn
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let role = if total_users == 0 { "admin" } else { "member" };
+        let role = if total_users == 0 {
+            "super-admin"
+        } else {
+            "member"
+        };
 
         conn.execute(
-            "INSERT INTO users (email, display_name, password_hash, role, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO users (email, display_name, password_hash, role, last_login_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
             params![email, display_name, pw_hash, role, now],
         )
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+        let uid = conn.last_insert_rowid();
+        log_activity(
+            &conn,
+            Some(uid),
+            &email,
+            &display_name,
+            "register",
+            Some("user"),
+            Some(uid),
+            Some(&display_name),
+            &format!("Nouveau compte créé (rôle: {role})"),
+            ip.as_deref(),
+        );
+
         UserPublic {
-            id: conn.last_insert_rowid(),
+            id: uid,
             email,
             display_name,
             role: role.to_string(),
@@ -210,9 +269,11 @@ pub async fn register_handler(
 
 pub async fn login_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<LoginPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let email = payload.email.trim().to_lowercase();
+    let ip = extract_ip(&headers);
 
     let (user, stored_hash) = {
         let conn = state
@@ -245,6 +306,28 @@ pub async fn login_handler(
             StatusCode::UNAUTHORIZED,
             "E-mail ou mot de passe incorrect.",
         ));
+    }
+
+    {
+        if let Ok(conn) = state.db.lock() {
+            let now = Utc::now().to_rfc3339();
+            let _ = conn.execute(
+                "UPDATE users SET last_login_at = ?1 WHERE id = ?2",
+                params![now, user.id],
+            );
+            log_activity(
+                &conn,
+                Some(user.id),
+                &user.email,
+                &user.display_name,
+                "login",
+                Some("user"),
+                Some(user.id),
+                Some(&user.display_name),
+                "Connexion locale",
+                ip.as_deref(),
+            );
+        }
     }
 
     let token = create_jwt(&state.jwt_secret, &user)
@@ -285,12 +368,6 @@ pub async fn me_handler(
 // ============================================================================
 // OIDC SSO (oussamma.tn + PKCE S256)
 // ============================================================================
-
-use axum::response::{IntoResponse, Redirect, Response};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rand_core::RngCore;
-use rusqlite::OptionalExtension;
-use sha2::{Digest, Sha256};
 
 fn random_b64(len: usize) -> String {
     let mut bytes = vec![0u8; len];
@@ -391,6 +468,7 @@ struct OidcUserInfo {
 
 pub async fn sso_callback_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<SsoCallbackQuery>,
 ) -> Response {
     if let Some(err) = q.error {
@@ -494,9 +572,10 @@ pub async fn sso_callback_handler(
         .unwrap_or_else(|| email.split('@').next().unwrap_or("Utilisateur").to_string());
     let sso_subject = ui.sub.unwrap_or_else(|| email.clone());
     let oidc_roles = ui.roles.unwrap_or_default();
-    let is_oidc_admin = oidc_roles
-        .iter()
-        .any(|r| r == "super-admin" || r == "admin" || r == "administrator");
+    let oidc_is_super = oidc_roles.iter().any(|r| r == "super-admin");
+    let oidc_is_admin = oidc_roles.iter().any(|r| r == "admin" || r == "administrator");
+    let ip = extract_ip(&headers);
+    let now = Utc::now().to_rfc3339();
 
     let user = {
         let conn = match state.db.lock() {
@@ -513,11 +592,17 @@ pub async fn sso_callback_handler(
             .optional()
             .unwrap_or(None);
 
-        if let Some((id, current_role, created_at)) = existing {
-            let new_role = if is_oidc_admin { "admin" } else { current_role.as_str() };
+        let usr = if let Some((id, current_role, created_at)) = existing {
+            let new_role = if oidc_is_super {
+                "super-admin"
+            } else if oidc_is_admin && current_role != "super-admin" {
+                "admin"
+            } else {
+                current_role.as_str()
+            };
             let _ = conn.execute(
-                "UPDATE users SET display_name = ?1, role = ?2, sso_subject = ?3 WHERE id = ?4",
-                params![display_name, new_role, sso_subject, id],
+                "UPDATE users SET display_name = ?1, role = ?2, sso_subject = ?3, last_login_at = ?4 WHERE id = ?5",
+                params![display_name, new_role, sso_subject, now, id],
             );
             UserPublic {
                 id,
@@ -530,17 +615,18 @@ pub async fn sso_callback_handler(
             let total_users: i64 = conn
                 .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
                 .unwrap_or(0);
-            let role = if total_users == 0 || is_oidc_admin {
+            let role = if total_users == 0 || oidc_is_super {
+                "super-admin"
+            } else if oidc_is_admin {
                 "admin"
             } else {
                 "member"
             };
-            let now = Utc::now().to_rfc3339();
             let random_pw = hash_password(&random_b64(24)).unwrap_or_default();
             if conn
                 .execute(
-                    "INSERT INTO users (email, display_name, password_hash, role, sso_subject, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO users (email, display_name, password_hash, role, sso_subject, last_login_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
                     params![email, display_name, random_pw, role, sso_subject, now],
                 )
                 .is_err()
@@ -554,7 +640,21 @@ pub async fn sso_callback_handler(
                 role: role.to_string(),
                 created_at: now,
             }
-        }
+        };
+
+        log_activity(
+            &conn,
+            Some(usr.id),
+            &usr.email,
+            &usr.display_name,
+            "login_sso",
+            Some("user"),
+            Some(usr.id),
+            Some(&usr.display_name),
+            &format!("Connexion SSO oussamma.tn (rôle: {})", usr.role),
+            ip.as_deref(),
+        );
+        usr
     };
 
     match create_jwt(&state.jwt_secret, &user) {
