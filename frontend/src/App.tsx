@@ -33,6 +33,7 @@ export default function App() {
     () => localStorage.getItem('oussamma_cours_theme') || 'obsidian-brass',
   );
   const [allowRegistration, setAllowRegistration] = useState(true);
+  const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [ssoError, setSsoError] = useState('');
   const [maxUploadMb, setMaxUploadMb] = useState(1024);
@@ -59,6 +60,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const ssoToken = params.get('sso_token');
       const ssoErr = params.get('sso_error');
+      const adminTab = params.get('admin_tab');
       if (ssoToken) {
         setToken(ssoToken);
         params.delete('sso_token');
@@ -74,6 +76,7 @@ export default function App() {
       try {
         const boot = await api.bootstrap();
         setAllowRegistration(boot.allow_registration);
+        setLocalAuthEnabled(boot.local_auth_enabled !== false);
         setSsoEnabled(!!boot.sso_enabled);
         setMaxUploadMb(boot.max_upload_mb);
         if (!localStorage.getItem('oussamma_cours_theme') && boot.design?.theme) {
@@ -87,6 +90,9 @@ export default function App() {
         try {
           const me = await api.me();
           setUser(me.user);
+          if (adminTab === 'settings' && me.user.role === 'super-admin') {
+            setView('admin');
+          }
         } catch {
           setToken(null);
         }
@@ -136,6 +142,7 @@ export default function App() {
     return (
       <AuthView
         allowRegistration={allowRegistration}
+        localAuthEnabled={localAuthEnabled}
         ssoEnabled={ssoEnabled}
         ssoError={ssoError}
         onAuth={(u) => {

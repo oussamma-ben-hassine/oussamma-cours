@@ -165,11 +165,32 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
+fn is_local_auth_enabled(state: &AppState) -> bool {
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            crate::db::get_setting::<crate::models::AuthSettings>(
+                &conn,
+                crate::gdrive::AUTH_SETTINGS_KEY,
+            )
+        })
+        .map(|a| a.local_auth_enabled)
+        .unwrap_or(true)
+}
+
 pub async fn register_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<RegisterPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !is_local_auth_enabled(&state) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "L'authentification locale (sans SSO) est désactivée par le Super-Admin.",
+        ));
+    }
     if !state.allow_registration {
         return Err(api_error(
             StatusCode::FORBIDDEN,
@@ -272,6 +293,12 @@ pub async fn login_handler(
     headers: HeaderMap,
     Json(payload): Json<LoginPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !is_local_auth_enabled(&state) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "L'authentification locale (sans SSO) est désactivée par le Super-Admin.",
+        ));
+    }
     let email = payload.email.trim().to_lowercase();
     let ip = extract_ip(&headers);
 

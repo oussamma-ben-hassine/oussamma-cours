@@ -58,6 +58,12 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS oidc_states (
             state TEXT PRIMARY KEY,
             code_verifier TEXT NOT NULL,
@@ -120,6 +126,8 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             title TEXT NOT NULL,
             kind TEXT NOT NULL,
             is_private INTEGER NOT NULL DEFAULT 0,
+            storage_backend TEXT NOT NULL DEFAULT 'local',
+            external_file_id TEXT,
             original_filename TEXT NOT NULL,
             stored_filename TEXT NOT NULL,
             mime_type TEXT NOT NULL,
@@ -137,6 +145,8 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
             title TEXT NOT NULL,
             content TEXT NOT NULL DEFAULT '',
             is_private INTEGER NOT NULL DEFAULT 0,
+            storage_backend TEXT NOT NULL DEFAULT 'local',
+            external_file_id TEXT,
             original_filename TEXT,
             stored_filename TEXT,
             mime_type TEXT,
@@ -163,11 +173,49 @@ pub fn init_db(db_path: &str) -> Result<Connection, String> {
         [],
     );
     let _ = conn.execute(
+        "ALTER TABLE materials ADD COLUMN storage_backend TEXT NOT NULL DEFAULT 'local'",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE materials ADD COLUMN external_file_id TEXT", []);
+    let _ = conn.execute(
         "ALTER TABLE notes ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE notes ADD COLUMN storage_backend TEXT NOT NULL DEFAULT 'local'",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE notes ADD COLUMN external_file_id TEXT", []);
 
     Ok(conn)
+}
+
+pub fn get_setting<T: serde::de::DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> Option<T> {
+    let raw: String = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn set_setting<T: serde::Serialize>(
+    conn: &Connection,
+    key: &str,
+    val: &T,
+) -> Result<(), String> {
+    let raw = serde_json::to_string(val).map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, raw, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

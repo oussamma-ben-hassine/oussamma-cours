@@ -44,12 +44,33 @@ pub async fn bootstrap_handler(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let design = resolve_active_design(&state).await;
+    let local_auth_enabled = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| {
+            crate::db::get_setting::<crate::models::AuthSettings>(
+                &conn,
+                crate::gdrive::AUTH_SETTINGS_KEY,
+            )
+        })
+        .map(|a| a.local_auth_enabled)
+        .unwrap_or(true);
+    let storage_mode = state
+        .db
+        .lock()
+        .ok()
+        .map(|conn| crate::gdrive::load_storage_settings(&conn).mode)
+        .unwrap_or_else(|| "local".to_string());
+
     Ok(Json(json!({
         "app_name": "Oussama Cours",
         "oussamma_base_url": state.oussamma_base_url,
         "design": design,
-        "allow_registration": state.allow_registration,
+        "allow_registration": state.allow_registration && local_auth_enabled,
+        "local_auth_enabled": local_auth_enabled,
         "sso_enabled": state.sso_configured(),
+        "storage_mode": storage_mode,
         "max_upload_mb": state.max_upload_bytes / (1024 * 1024),
     })))
 }

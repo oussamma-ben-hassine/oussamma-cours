@@ -700,7 +700,7 @@ pub async fn get_session_handler(
 
         let mut m_stmt = conn
             .prepare(
-                "SELECT m.id, m.session_id, m.course_id, m.title, m.kind, m.is_private,
+                "SELECT m.id, m.session_id, m.course_id, m.title, m.kind, m.is_private, m.storage_backend,
                         m.original_filename, m.mime_type, m.size_bytes, m.uploader_id, u.display_name, m.created_at
                  FROM materials m
                  JOIN users u ON u.id = m.uploader_id
@@ -718,12 +718,13 @@ pub async fn get_session_handler(
                     title: r.get(3)?,
                     kind: r.get(4)?,
                     is_private: r.get::<_, i64>(5)? != 0,
-                    original_filename: r.get(6)?,
-                    mime_type: r.get(7)?,
-                    size_bytes: r.get(8)?,
-                    uploader_id: r.get(9)?,
-                    uploader_name: r.get(10)?,
-                    created_at: r.get(11)?,
+                    storage_backend: r.get(6)?,
+                    original_filename: r.get(7)?,
+                    mime_type: r.get(8)?,
+                    size_bytes: r.get(9)?,
+                    uploader_id: r.get(10)?,
+                    uploader_name: r.get(11)?,
+                    created_at: r.get(12)?,
                 })
             })
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -732,7 +733,7 @@ pub async fn get_session_handler(
 
         let mut n_stmt = conn
             .prepare(
-                "SELECT n.id, n.session_id, n.course_id, n.title, n.content, n.is_private,
+                "SELECT n.id, n.session_id, n.course_id, n.title, n.content, n.is_private, n.storage_backend,
                         n.original_filename, n.mime_type, n.size_bytes,
                         n.author_id, u.display_name, n.created_at, n.updated_at
                  FROM notes n
@@ -744,7 +745,7 @@ pub async fn get_session_handler(
 
         let notes: Vec<NoteItem> = n_stmt
             .query_map(params![session_id, auth.id, is_super], |r| {
-                let original_filename: Option<String> = r.get(6)?;
+                let original_filename: Option<String> = r.get(7)?;
                 Ok(NoteItem {
                     id: r.get(0)?,
                     session_id: r.get(1)?,
@@ -752,14 +753,15 @@ pub async fn get_session_handler(
                     title: r.get(3)?,
                     content: r.get(4)?,
                     is_private: r.get::<_, i64>(5)? != 0,
+                    storage_backend: r.get(6)?,
                     has_file: original_filename.is_some(),
                     original_filename,
-                    mime_type: r.get(7)?,
-                    size_bytes: r.get(8)?,
-                    author_id: r.get(9)?,
-                    author_name: r.get(10)?,
-                    created_at: r.get(11)?,
-                    updated_at: r.get(12)?,
+                    mime_type: r.get(8)?,
+                    size_bytes: r.get(9)?,
+                    author_id: r.get(10)?,
+                    author_name: r.get(11)?,
+                    created_at: r.get(12)?,
+                    updated_at: r.get(13)?,
                 })
             })
             .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -1009,9 +1011,40 @@ pub async fn upload_material_handler(
             }
 
             let size_bytes = bytes.len() as i64;
-            tokio::fs::write(&dest_path, &bytes)
-                .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let storage_cfg = state
+                .db
+                .lock()
+                .ok()
+                .map(|c| crate::gdrive::load_storage_settings(&c))
+                .unwrap_or_default();
+
+            let (storage_backend, external_file_id): (&str, Option<String>) =
+                if storage_cfg.mode == "gdrive"
+                    && !storage_cfg.gdrive.refresh_token.trim().is_empty()
+                {
+                    let (file_id, new_folder) = crate::gdrive::upload_file_to_gdrive(
+                        &storage_cfg.gdrive,
+                        &original_filename,
+                        &mime_type,
+                        bytes.to_vec(),
+                    )
+                    .await
+                    .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e))?;
+
+                    if let Some(fid) = new_folder {
+                        if let Ok(c) = state.db.lock() {
+                            let mut next = storage_cfg.clone();
+                            next.gdrive.folder_id = fid;
+                            let _ = crate::gdrive::save_storage_settings(&c, &next);
+                        }
+                    }
+                    ("gdrive", Some(file_id))
+                } else {
+                    tokio::fs::write(&dest_path, &bytes)
+                        .await
+                        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    ("local", None)
+                };
 
             let kind = detect_kind(&mime_type, &original_filename);
             let title = custom_title
@@ -1025,14 +1058,16 @@ pub async fn upload_material_handler(
 
             conn.execute(
                 "INSERT INTO materials
-                    (session_id, course_id, title, kind, is_private, original_filename, stored_filename, mime_type, size_bytes, uploader_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    (session_id, course_id, title, kind, is_private, storage_backend, external_file_id, original_filename, stored_filename, mime_type, size_bytes, uploader_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     session_id,
                     course_id,
                     title,
                     kind,
                     is_private,
+                    storage_backend,
+                    external_file_id,
                     original_filename,
                     stored_filename,
                     mime_type,
@@ -1060,10 +1095,11 @@ pub async fn upload_material_handler(
                 Some(mid),
                 Some(&title),
                 &format!(
-                    "{} ({} octets, {})",
+                    "{} ({} octets, {}, {})",
                     original_filename,
                     size_bytes,
-                    if is_private == 1 { "Privé" } else { "Public" }
+                    if is_private == 1 { "Privé" } else { "Public" },
+                    if storage_backend == "gdrive" { "Google Drive" } else { "VPS" }
                 ),
                 ip.as_deref(),
             );
@@ -1185,7 +1221,7 @@ pub async fn stream_material_handler(
         .unwrap_or("");
     let should_log_view = range_hdr.is_empty() || range_hdr.starts_with("bytes=0-");
 
-    let info = {
+    let (stored, orig, mime, backend, ext_id, gdrive_cfg) = {
         let conn = match state.db.lock() {
             Ok(c) => c,
             Err(_) => {
@@ -1193,7 +1229,7 @@ pub async fn stream_material_handler(
             }
         };
         let row = conn.query_row(
-            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type
+            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type, storage_backend, external_file_id
              FROM materials WHERE id = ?1",
             params![material_id],
             |r| {
@@ -1206,11 +1242,13 @@ pub async fn stream_material_handler(
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             },
         );
         match row {
-            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime)) => {
+            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime, backend, ext_id)) => {
                 if let Err(e) = check_course_access(&conn, cid, &auth) {
                     return e.into_response();
                 }
@@ -1235,7 +1273,8 @@ pub async fn stream_material_handler(
                         ip.as_deref(),
                     );
                 }
-                (stored, orig, mime)
+                let gcfg = crate::gdrive::load_storage_settings(&conn).gdrive;
+                (stored, orig, mime, backend, ext_id, gcfg)
             }
             Err(_) => {
                 return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response()
@@ -1243,10 +1282,24 @@ pub async fn stream_material_handler(
         }
     };
 
+    if backend == "gdrive" {
+        if let Some(fid) = ext_id {
+            return crate::gdrive::stream_file_from_gdrive(
+                &gdrive_cfg,
+                &fid,
+                &mime,
+                &orig,
+                &headers,
+                false,
+            )
+            .await;
+        }
+    }
+
     serve_file_with_range(
-        state.storage_path.join(info.0),
-        &info.2,
-        &info.1,
+        state.storage_path.join(stored),
+        &mime,
+        &orig,
         &headers,
         false,
     )
@@ -1260,7 +1313,7 @@ pub async fn download_material_handler(
     headers: HeaderMap,
 ) -> Response {
     let ip = extract_ip(&headers);
-    let info = {
+    let (stored, orig, mime, backend, ext_id, gdrive_cfg) = {
         let conn = match state.db.lock() {
             Ok(c) => c,
             Err(_) => {
@@ -1268,7 +1321,7 @@ pub async fn download_material_handler(
             }
         };
         let row = conn.query_row(
-            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type
+            "SELECT course_id, title, kind, is_private, uploader_id, stored_filename, original_filename, mime_type, storage_backend, external_file_id
              FROM materials WHERE id = ?1",
             params![material_id],
             |r| {
@@ -1281,11 +1334,13 @@ pub async fn download_material_handler(
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             },
         );
         match row {
-            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime)) => {
+            Ok((cid, title, kind, is_priv, uploader_id, stored, orig, mime, backend, ext_id)) => {
                 if let Err(e) = check_course_access(&conn, cid, &auth) {
                     return e.into_response();
                 }
@@ -1305,7 +1360,8 @@ pub async fn download_material_handler(
                     &format!("Téléchargement ({orig})"),
                     ip.as_deref(),
                 );
-                (stored, orig, mime)
+                let gcfg = crate::gdrive::load_storage_settings(&conn).gdrive;
+                (stored, orig, mime, backend, ext_id, gcfg)
             }
             Err(_) => {
                 return api_error(StatusCode::NOT_FOUND, "Ressource introuvable.").into_response()
@@ -1313,10 +1369,24 @@ pub async fn download_material_handler(
         }
     };
 
+    if backend == "gdrive" {
+        if let Some(fid) = ext_id {
+            return crate::gdrive::stream_file_from_gdrive(
+                &gdrive_cfg,
+                &fid,
+                &mime,
+                &orig,
+                &headers,
+                true,
+            )
+            .await;
+        }
+    }
+
     serve_file_with_range(
-        state.storage_path.join(info.0),
-        &info.2,
-        &info.1,
+        state.storage_path.join(stored),
+        &mime,
+        &orig,
         &headers,
         true,
     )
@@ -1385,17 +1455,24 @@ pub async fn delete_material_handler(
     Path(material_id): Path<i64>,
 ) -> ApiResult {
     let ip = extract_ip(&headers);
-    let stored = {
+    let (stored, backend, ext_id, gdrive_cfg) = {
         let conn = state
             .db
             .lock()
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
 
-        let (title, kind, owner_id, stored_filename): (String, String, i64, String) = conn
+        let (title, kind, owner_id, stored_filename, backend, ext_id): (
+            String,
+            String,
+            i64,
+            String,
+            String,
+            Option<String>,
+        ) = conn
             .query_row(
-                "SELECT title, kind, uploader_id, stored_filename FROM materials WHERE id = ?1",
+                "SELECT title, kind, uploader_id, stored_filename, storage_backend, external_file_id FROM materials WHERE id = ?1",
                 params![material_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .map_err(|_| api_error(StatusCode::NOT_FOUND, "Ressource introuvable."))?;
 
@@ -1422,10 +1499,17 @@ pub async fn delete_material_handler(
             ip.as_deref(),
         );
 
-        stored_filename
+        let gcfg = crate::gdrive::load_storage_settings(&conn).gdrive;
+        (stored_filename, backend, ext_id, gcfg)
     };
 
-    remove_stored_file(&state.storage_path, &stored);
+    if backend == "gdrive" {
+        if let Some(fid) = ext_id {
+            crate::gdrive::delete_file_from_gdrive(&gdrive_cfg, &fid).await;
+        }
+    } else {
+        remove_stored_file(&state.storage_path, &stored);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -2188,4 +2272,406 @@ pub async fn admin_courses_handler(
     };
 
     Ok(Json(json!({ "courses": courses })))
+}
+
+// ============================================================================
+// SUPER-ADMIN SETTINGS (Local Auth Toggle & Google Drive Storage)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateAuthSettingsPayload {
+    pub local_auth_enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateStorageSettingsPayload {
+    pub mode: String, // "local" | "gdrive"
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub folder_id: Option<String>,
+}
+
+pub async fn admin_get_settings_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let (storage, auth_cfg) = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+        let st = crate::gdrive::load_storage_settings(&conn);
+        let ac = crate::db::get_setting::<crate::models::AuthSettings>(
+            &conn,
+            crate::gdrive::AUTH_SETTINGS_KEY,
+        )
+        .unwrap_or_default();
+        (st, ac)
+    };
+
+    Ok(Json(json!({
+        "auth": {
+            "local_auth_enabled": auth_cfg.local_auth_enabled,
+            "sso_enabled": state.sso_configured(),
+        },
+        "storage": {
+            "mode": storage.mode,
+            "gdrive": {
+                "client_id": storage.gdrive.client_id,
+                "has_client_secret": !storage.gdrive.client_secret.trim().is_empty(),
+                "folder_id": storage.gdrive.folder_id,
+                "connected": !storage.gdrive.refresh_token.trim().is_empty(),
+                "connected_email": storage.gdrive.connected_email,
+                "redirect_uri": crate::gdrive::gdrive_redirect_uri(&state.public_base_url),
+            }
+        }
+    })))
+}
+
+pub async fn admin_update_auth_settings_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateAuthSettingsPayload>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    if !payload.local_auth_enabled && !state.sso_configured() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Impossible de désactiver l'authentification locale tant que le SSO oussamma.tn n'est pas configuré.",
+        ));
+    }
+
+    let ip = extract_ip(&headers);
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+        let cfg = crate::models::AuthSettings {
+            local_auth_enabled: payload.local_auth_enabled,
+        };
+        crate::db::set_setting(&conn, crate::gdrive::AUTH_SETTINGS_KEY, &cfg)
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "update_settings",
+            Some("auth"),
+            None,
+            Some("Authentification locale"),
+            if payload.local_auth_enabled {
+                "Authentification sans SSO activée"
+            } else {
+                "Authentification sans SSO désactivée (SSO uniquement)"
+            },
+            ip.as_deref(),
+        );
+    }
+
+    Ok(Json(json!({ "ok": true, "local_auth_enabled": payload.local_auth_enabled })))
+}
+
+pub async fn admin_update_storage_settings_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateStorageSettingsPayload>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let mode = if payload.mode == "gdrive" {
+        "gdrive".to_string()
+    } else {
+        "local".to_string()
+    };
+
+    let ip = extract_ip(&headers);
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+        let mut cfg = crate::gdrive::load_storage_settings(&conn);
+
+        if mode == "gdrive" && cfg.gdrive.refresh_token.trim().is_empty() {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Connectez d'abord votre compte Google Drive avant d'activer ce mode.",
+            ));
+        }
+
+        cfg.mode = mode.clone();
+        if let Some(cid) = payload.client_id {
+            cfg.gdrive.client_id = cid.trim().to_string();
+        }
+        if let Some(secret) = payload.client_secret {
+            if !secret.trim().is_empty() {
+                cfg.gdrive.client_secret = secret.trim().to_string();
+            }
+        }
+        if let Some(fid) = payload.folder_id {
+            cfg.gdrive.folder_id = fid.trim().to_string();
+        }
+
+        crate::gdrive::save_storage_settings(&conn, &cfg)
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "update_settings",
+            Some("storage"),
+            None,
+            Some("Stockage"),
+            &format!("Mode de stockage: {}", mode),
+            ip.as_deref(),
+        );
+    }
+
+    Ok(Json(json!({ "ok": true, "mode": mode })))
+}
+
+pub async fn admin_gdrive_start_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Response {
+    use axum::response::Redirect;
+    if !auth.is_super_admin() {
+        return Redirect::to("/?admin_tab=settings&gdrive_error=forbidden").into_response();
+    }
+
+    let cfg = match state.db.lock() {
+        Ok(c) => crate::gdrive::load_storage_settings(&c).gdrive,
+        Err(_) => return Redirect::to("/?admin_tab=settings&gdrive_error=db_error").into_response(),
+    };
+
+    if cfg.client_id.trim().is_empty() || cfg.client_secret.trim().is_empty() {
+        return Redirect::to("/?admin_tab=settings&gdrive_error=missing_credentials")
+            .into_response();
+    }
+
+    let gstate = format!("gd_{}", Uuid::new_v4().simple());
+    if let Ok(conn) = state.db.lock() {
+        let _ = conn.execute(
+            "INSERT INTO oidc_states (state, code_verifier, nonce, created_at)
+             VALUES (?1, 'gdrive', ?2, ?3)",
+            params![gstate, auth.id.to_string(), Utc::now().to_rfc3339()],
+        );
+    }
+
+    let redirect_uri = crate::gdrive::gdrive_redirect_uri(&state.public_base_url);
+    let url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id={}&redirect_uri={}&scope={}&access_type=offline&prompt=consent&state={}",
+        urlencoding::encode(cfg.client_id.trim()),
+        urlencoding::encode(&redirect_uri),
+        urlencoding::encode("https://www.googleapis.com/auth/drive.file"),
+        urlencoding::encode(&gstate),
+    );
+    Redirect::temporary(&url).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GdriveCallbackQuery {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+pub async fn admin_gdrive_callback_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<GdriveCallbackQuery>,
+) -> Response {
+    use axum::response::Redirect;
+    use rusqlite::OptionalExtension;
+
+    if let Some(err) = q.error {
+        return Redirect::to(&format!(
+            "/?admin_tab=settings&gdrive_error={}",
+            urlencoding::encode(&err)
+        ))
+        .into_response();
+    }
+
+    let code = q.code.unwrap_or_default();
+    let st = q.state.unwrap_or_default();
+    if code.is_empty() || st.is_empty() {
+        return Redirect::to("/?admin_tab=settings&gdrive_error=missing_code").into_response();
+    }
+
+    let gcfg = {
+        let conn = match state.db.lock() {
+            Ok(c) => c,
+            Err(_) => {
+                return Redirect::to("/?admin_tab=settings&gdrive_error=db_error").into_response()
+            }
+        };
+        let valid: Option<String> = conn
+            .query_row(
+                "SELECT code_verifier FROM oidc_states WHERE state = ?1",
+                params![st],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        let _ = conn.execute("DELETE FROM oidc_states WHERE state = ?1", params![st]);
+        if valid.as_deref() != Some("gdrive") {
+            return Redirect::to("/?admin_tab=settings&gdrive_error=invalid_state").into_response();
+        }
+        crate::gdrive::load_storage_settings(&conn).gdrive
+    };
+
+    let redirect_uri = crate::gdrive::gdrive_redirect_uri(&state.public_base_url);
+    let (access_token, refresh_token_opt) =
+        match crate::gdrive::exchange_code_for_tokens(&gcfg, &code, &redirect_uri).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("Google Drive OAuth exchange failed: {e}");
+                return Redirect::to("/?admin_tab=settings&gdrive_error=token_exchange_failed")
+                    .into_response();
+            }
+        };
+
+    let email = crate::gdrive::fetch_connected_email(&access_token)
+        .await
+        .unwrap_or_default();
+    let folder_id = crate::gdrive::ensure_app_folder(&access_token, &gcfg.folder_id)
+        .await
+        .unwrap_or_else(|_| gcfg.folder_id.clone());
+    let ip = extract_ip(&headers);
+
+    if let Ok(conn) = state.db.lock() {
+        let mut settings = crate::gdrive::load_storage_settings(&conn);
+        if let Some(rt) = refresh_token_opt {
+            settings.gdrive.refresh_token = rt;
+        }
+        settings.gdrive.connected_email = email.clone();
+        settings.gdrive.folder_id = folder_id;
+        settings.mode = "gdrive".to_string();
+        let _ = crate::gdrive::save_storage_settings(&conn, &settings);
+
+        log_activity(
+            &conn,
+            None,
+            &email,
+            "Super-Admin",
+            "update_settings",
+            Some("storage"),
+            None,
+            Some("Google Drive"),
+            &format!("Google Drive connecté ({email})"),
+            ip.as_deref(),
+        );
+    }
+
+    Redirect::to("/?admin_tab=settings&gdrive=connected").into_response()
+}
+
+pub async fn admin_gdrive_test_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let cfg = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+        crate::gdrive::load_storage_settings(&conn).gdrive
+    };
+
+    let access_token = crate::gdrive::get_access_token(&cfg)
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e))?;
+    let folder_id = crate::gdrive::ensure_app_folder(&access_token, &cfg.folder_id)
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e))?;
+    let email = crate::gdrive::fetch_connected_email(&access_token)
+        .await
+        .unwrap_or_else(|| cfg.connected_email.clone());
+
+    if let Ok(conn) = state.db.lock() {
+        let mut settings = crate::gdrive::load_storage_settings(&conn);
+        settings.gdrive.folder_id = folder_id.clone();
+        if !email.is_empty() {
+            settings.gdrive.connected_email = email.clone();
+        }
+        let _ = crate::gdrive::save_storage_settings(&conn, &settings);
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "connected_email": email,
+        "folder_id": folder_id,
+    })))
+}
+
+pub async fn admin_gdrive_disconnect_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let ip = extract_ip(&headers);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+    let mut settings = crate::gdrive::load_storage_settings(&conn);
+    settings.mode = "local".to_string();
+    settings.gdrive.refresh_token.clear();
+    settings.gdrive.connected_email.clear();
+    crate::gdrive::save_storage_settings(&conn, &settings)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    log_activity(
+        &conn,
+        Some(auth.id),
+        &auth.email,
+        &auth.display_name,
+        "update_settings",
+        Some("storage"),
+        None,
+        Some("Google Drive"),
+        "Google Drive déconnecté (retour au stockage local VPS)",
+        ip.as_deref(),
+    );
+
+    Ok(Json(json!({ "ok": true })))
 }

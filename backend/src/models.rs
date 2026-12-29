@@ -103,6 +103,7 @@ pub struct MaterialItem {
     pub title: String,
     pub kind: String, // "video" | "document"
     pub is_private: bool,
+    pub storage_backend: String, // "local" | "gdrive"
     pub original_filename: String,
     pub mime_type: String,
     pub size_bytes: i64,
@@ -119,6 +120,7 @@ pub struct NoteItem {
     pub title: String,
     pub content: String,
     pub is_private: bool,
+    pub storage_backend: String, // "local" | "gdrive"
     pub has_file: bool,
     pub original_filename: Option<String>,
     pub mime_type: Option<String>,
@@ -127,6 +129,59 @@ pub struct NoteItem {
     pub author_name: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GoogleDriveConfig {
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
+    #[serde(default)]
+    pub folder_id: String,
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default)]
+    pub connected_email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageSettings {
+    #[serde(default = "default_storage_mode")]
+    pub mode: String, // "local" | "gdrive"
+    #[serde(default)]
+    pub gdrive: GoogleDriveConfig,
+}
+
+fn default_storage_mode() -> String {
+    "local".to_string()
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self {
+            mode: default_storage_mode(),
+            gdrive: GoogleDriveConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthSettings {
+    #[serde(default = "default_true")]
+    pub local_auth_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self {
+            local_auth_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

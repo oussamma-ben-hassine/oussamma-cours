@@ -253,7 +253,41 @@ export const api = {
     request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: 'DELETE' }),
 
   adminCourses: () => request<{ courses: CourseSummary[] }>('/api/admin/courses'),
+
+  adminGetSettings: () =>
+    request<import('./types').AdminSettings>('/api/admin/settings'),
+
+  adminUpdateAuthSettings: (local_auth_enabled: boolean) =>
+    request<{ ok: boolean; local_auth_enabled: boolean }>('/api/admin/settings/auth', {
+      method: 'PUT',
+      body: JSON.stringify({ local_auth_enabled }),
+    }),
+
+  adminUpdateStorageSettings: (payload: {
+    mode: 'local' | 'gdrive' | string;
+    client_id?: string;
+    client_secret?: string;
+    folder_id?: string;
+  }) =>
+    request<{ ok: boolean; mode: string }>('/api/admin/settings/storage', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminGdriveTest: () =>
+    request<{ ok: boolean; connected_email: string; folder_id: string }>(
+      '/api/admin/storage/gdrive/test',
+      { method: 'POST' },
+    ),
+
+  adminGdriveDisconnect: () =>
+    request<{ ok: boolean }>('/api/admin/storage/gdrive/disconnect', { method: 'POST' }),
 };
+
+export function adminGdriveStartUrl(): string {
+  const token = encodeURIComponent(getToken() || '');
+  return `/api/admin/storage/gdrive/start?token=${token}`;
+}
 
 export function materialStreamUrl(id: number): string {
   const token = encodeURIComponent(getToken() || '');

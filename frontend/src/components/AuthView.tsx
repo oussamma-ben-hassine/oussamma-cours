@@ -5,12 +5,13 @@ import type { User } from '../types';
 
 interface Props {
   allowRegistration: boolean;
+  localAuthEnabled: boolean;
   ssoEnabled: boolean;
   ssoError?: string;
   onAuth: (user: User) => void;
 }
 
-export function AuthView({ allowRegistration, ssoEnabled, ssoError, onAuth }: Props) {
+export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoError, onAuth }: Props) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -60,51 +61,66 @@ export function AuthView({ allowRegistration, ssoEnabled, ssoError, onAuth }: Pr
             >
               Continuer avec oussamma.tn (SSO)
             </a>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.75rem',
-                margin: '1.15rem 0 0',
-                color: 'var(--text-muted)',
-                fontSize: '0.78rem',
-              }}
-            >
-              <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
-              <span>ou compte local</span>
-              <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
-            </div>
+            {localAuthEnabled && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.75rem',
+                  margin: '1.15rem 0 0',
+                  color: 'var(--text-muted)',
+                  fontSize: '0.78rem',
+                }}
+              >
+                <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+                <span>ou compte local</span>
+                <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+              </div>
+            )}
           </div>
         )}
 
-        {allowRegistration && (
-          <div className="auth-tabs" role="tablist">
-            <button
-              type="button"
-              className={`auth-tab ${mode === 'login' ? 'active' : ''}`}
-              onClick={() => {
-                setMode('login');
-                setError('');
-              }}
-            >
-              Connexion
-            </button>
-            <button
-              type="button"
-              className={`auth-tab ${mode === 'register' ? 'active' : ''}`}
-              onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-            >
-              Créer un compte
-            </button>
-          </div>
-        )}
+        {error && <div className="alert-error" style={{ marginTop: '1rem' }}>{error}</div>}
 
-        {error && <div className="alert-error">{error}</div>}
+        {!localAuthEnabled ? (
+          <p
+            style={{
+              fontSize: '0.82rem',
+              color: 'var(--text-muted)',
+              marginTop: '1rem',
+              textAlign: 'center',
+            }}
+          >
+            La connexion sans SSO a été désactivée par le Super-Admin.
+          </p>
+        ) : (
+          <>
+            {allowRegistration && (
+              <div className="auth-tabs" role="tablist">
+                <button
+                  type="button"
+                  className={`auth-tab ${mode === 'login' ? 'active' : ''}`}
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                  }}
+                >
+                  Connexion
+                </button>
+                <button
+                  type="button"
+                  className={`auth-tab ${mode === 'register' ? 'active' : ''}`}
+                  onClick={() => {
+                    setMode('register');
+                    setError('');
+                  }}
+                >
+                  Créer un compte
+                </button>
+              </div>
+            )}
 
-        <form onSubmit={handleSubmit} style={{ marginTop: allowRegistration ? 0 : '1.4rem' }}>
+            <form onSubmit={handleSubmit} style={{ marginTop: allowRegistration ? 0 : '1.4rem' }}>
           {mode === 'register' && (
             <div className="form-group">
               <label htmlFor="auth-name">Nom complet</label>
@@ -172,8 +188,10 @@ export function AuthView({ allowRegistration, ssoEnabled, ssoError, onAuth }: Pr
             }}
           >
             Le premier compte créé sur cette instance reçoit automatiquement le rôle
-            d&apos;administrateur.
+            de Super-Admin.
           </p>
+        )}
+          </>
         )}
       </div>
     </div>

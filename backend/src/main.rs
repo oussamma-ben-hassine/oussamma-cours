@@ -1,5 +1,6 @@
 mod auth;
 mod db;
+mod gdrive;
 mod models;
 mod routes;
 mod theme;
@@ -31,9 +32,11 @@ use crate::{
     db::{init_db, seed_demo_if_empty, AppState},
     models::DesignConfig,
     routes::{
-        admin_courses_handler, admin_delete_user_handler, admin_logs_handler,
-        admin_update_user_role_handler, admin_users_handler, create_course_handler,
-        create_note_handler, create_session_handler, delete_course_handler,
+        admin_courses_handler, admin_delete_user_handler, admin_gdrive_callback_handler,
+        admin_gdrive_disconnect_handler, admin_gdrive_start_handler, admin_gdrive_test_handler,
+        admin_get_settings_handler, admin_logs_handler, admin_update_auth_settings_handler,
+        admin_update_storage_settings_handler, admin_update_user_role_handler, admin_users_handler,
+        create_course_handler, create_note_handler, create_session_handler, delete_course_handler,
         delete_material_handler, delete_note_handler, delete_session_handler,
         download_material_handler, download_note_handler, get_course_handler, get_session_handler,
         list_courses_handler, stream_material_handler, toggle_course_privacy_handler,
@@ -184,6 +187,32 @@ async fn main() {
         )
         .route("/api/admin/users/{id}", delete(admin_delete_user_handler))
         .route("/api/admin/courses", get(admin_courses_handler))
+        // Super-Admin Settings (Auth & Google Drive Storage)
+        .route("/api/admin/settings", get(admin_get_settings_handler))
+        .route(
+            "/api/admin/settings/auth",
+            put(admin_update_auth_settings_handler),
+        )
+        .route(
+            "/api/admin/settings/storage",
+            put(admin_update_storage_settings_handler),
+        )
+        .route(
+            "/api/admin/storage/gdrive/start",
+            get(admin_gdrive_start_handler),
+        )
+        .route(
+            "/api/admin/storage/gdrive/callback",
+            get(admin_gdrive_callback_handler),
+        )
+        .route(
+            "/api/admin/storage/gdrive/test",
+            post(admin_gdrive_test_handler),
+        )
+        .route(
+            "/api/admin/storage/gdrive/disconnect",
+            post(admin_gdrive_disconnect_handler),
+        )
         .fallback_service(spa_service)
         .layer(DefaultBodyLimit::max(max_body))
         .layer(CorsLayer::permissive())

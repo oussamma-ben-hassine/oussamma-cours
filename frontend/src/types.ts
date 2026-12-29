@@ -8,8 +8,28 @@ export interface BootstrapInfo {
   oussamma_base_url: string;
   design: DesignConfig;
   allow_registration: boolean;
+  local_auth_enabled: boolean;
   sso_enabled: boolean;
+  storage_mode: 'local' | 'gdrive' | string;
   max_upload_mb: number;
+}
+
+export interface AdminSettings {
+  auth: {
+    local_auth_enabled: boolean;
+    sso_enabled: boolean;
+  };
+  storage: {
+    mode: 'local' | 'gdrive' | string;
+    gdrive: {
+      client_id: string;
+      has_client_secret: boolean;
+      folder_id: string;
+      connected: boolean;
+      connected_email: string;
+      redirect_uri: string;
+    };
+  };
 }
 
 export type UserRole = 'super-admin' | 'admin' | 'member';
