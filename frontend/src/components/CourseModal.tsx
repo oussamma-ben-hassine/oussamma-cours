@@ -1,0 +1,146 @@
+import { useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
+import { api } from '../api';
+import type { CourseSummary } from '../types';
+
+const COVER_COLORS = [
+  '#c98a3a',
+  '#1b5e85',
+  '#1f7a5c',
+  '#8c4a27',
+  '#2d5b88',
+  '#6c4f8f',
+  '#a63f3f',
+  '#2a6f7f',
+];
+
+interface Props {
+  course?: CourseSummary | null;
+  onClose: () => void;
+  onSaved: (courseId?: number) => void;
+}
+
+export function CourseModal({ course, onClose, onSaved }: Props) {
+  const [title, setTitle] = useState(course?.title ?? '');
+  const [description, setDescription] = useState(course?.description ?? '');
+  const [category, setCategory] = useState(course?.category ?? 'Développement');
+  const [level, setLevel] = useState(course?.level ?? 'Intermédiaire');
+  const [coverColor, setCoverColor] = useState(course?.cover_color ?? COVER_COLORS[0]);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setSaving(true);
+    try {
+      const payload = { title, description, category, level, cover_color: coverColor };
+      if (course) {
+        await api.updateCourse(course.id, payload);
+        onSaved(course.id);
+      } else {
+        const res = await api.createCourse(payload);
+        onSaved(res.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>{course ? 'Modifier le cours' : 'Nouveau cours'}</h2>
+          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Fermer">
+            <X size={18} />
+          </button>
+        </div>
+
+        {error && <div className="alert-error">{error}</div>}
+
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label htmlFor="course-title">Titre du cours *</label>
+            <input
+              id="course-title"
+              className="form-control"
+              type="text"
+              placeholder="Ex. Mathématiques appliquées"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="course-desc">Description</label>
+            <textarea
+              id="course-desc"
+              className="form-control"
+              placeholder="Objectifs, prérequis et contenu global du cours..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label htmlFor="course-cat">Catégorie / Matière</label>
+              <input
+                id="course-cat"
+                className="form-control"
+                type="text"
+                placeholder="Ex. Développement, Physique..."
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="course-level">Niveau</label>
+              <select
+                id="course-level"
+                className="form-control"
+                value={level}
+                onChange={(e) => setLevel(e.target.value)}
+              >
+                <option value="Débutant">Débutant</option>
+                <option value="Intermédiaire">Intermédiaire</option>
+                <option value="Avancé">Avancé</option>
+                <option value="Tous niveaux">Tous niveaux</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label>Couleur de couverture</label>
+            <div className="color-swatches">
+              {COVER_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`swatch ${coverColor === c ? 'active' : ''}`}
+                  style={{ backgroundColor: c }}
+                  onClick={() => setCoverColor(c)}
+                  aria-label={`Couleur ${c}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="btn btn-secondary" onClick={onClose}>
+              Annuler
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Enregistrement...' : course ? 'Mettre à jour' : 'Créer le cours'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

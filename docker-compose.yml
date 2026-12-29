@@ -1,0 +1,25 @@
+services:
+  oussamma-cours:
+    build: .
+    container_name: oussamma-cours
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8102}:8102"
+    environment:
+      - PORT=8102
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:8102}
+      - OUSSAMMA_BASE_URL=${OUSSAMMA_BASE_URL:-https://oussamma.tn}
+      - JWT_SECRET=${JWT_SECRET:-change-me-cours-jwt-secret-key-min-32-chars}
+      - DATABASE_PATH=/app/data/cours.db
+      - STORAGE_PATH=/app/data/files
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-1024}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      - SEED_DEMO=${SEED_DEMO:-false}
+      - OUSSAMMA_SSO_CLIENT_ID=${OUSSAMMA_SSO_CLIENT_ID:-}
+      - OUSSAMMA_SSO_CLIENT_SECRET=${OUSSAMMA_SSO_CLIENT_SECRET:-}
+      - OUSSAMMA_SSO_REDIRECT_URI=${OUSSAMMA_SSO_REDIRECT_URI:-https://cours.oussamma.tn/callback}
+    volumes:
+      - cours_data:/app/data
+
+volumes:
+  cours_data:
