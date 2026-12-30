@@ -32,11 +32,11 @@ use crate::{
     db::{init_db, seed_demo_if_empty, AppState},
     models::DesignConfig,
     routes::{
-        admin_courses_handler, admin_delete_user_handler, admin_gdrive_callback_handler,
-        admin_gdrive_disconnect_handler, admin_gdrive_start_handler, admin_gdrive_test_handler,
-        admin_get_settings_handler, admin_logs_handler, admin_update_auth_settings_handler,
-        admin_update_storage_settings_handler, admin_update_user_role_handler, admin_users_handler,
-        create_course_handler, create_note_handler, create_session_handler, delete_course_handler,
+        admin_courses_handler, admin_create_user_handler, admin_delete_user_handler,
+        admin_gdrive_callback_handler, admin_gdrive_disconnect_handler, admin_gdrive_start_handler,
+        admin_gdrive_test_handler, admin_get_settings_handler, admin_logs_handler,
+        admin_update_auth_settings_handler, admin_update_storage_settings_handler,
+        admin_update_user_role_handler, admin_users_handler, create_course_handler, create_note_handler, create_session_handler, delete_course_handler,
         delete_material_handler, delete_note_handler, delete_session_handler,
         download_material_handler, download_note_handler, get_course_handler, get_session_handler,
         list_courses_handler, stream_material_handler, toggle_course_privacy_handler,
@@ -180,7 +180,10 @@ async fn main() {
         .route("/api/notes/{id}/download", get(download_note_handler))
         // Super-Admin Management
         .route("/api/admin/logs", get(admin_logs_handler))
-        .route("/api/admin/users", get(admin_users_handler))
+        .route(
+            "/api/admin/users",
+            get(admin_users_handler).post(admin_create_user_handler),
+        )
         .route(
             "/api/admin/users/{id}/role",
             put(admin_update_user_role_handler),

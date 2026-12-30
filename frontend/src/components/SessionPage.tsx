@@ -1,0 +1,827 @@
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Calendar,
+  Clock,
+  Download,
+  Edit3,
+  Eye,
+  FileText,
+  Film,
+  Globe,
+  Lock,
+  Plus,
+  StickyNote,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  formatBytes,
+  formatDateFr,
+  materialDownloadUrl,
+  materialStreamUrl,
+  noteDownloadUrl,
+} from '../api';
+import { useI18n } from '../i18n';
+import type { CourseSummary, MaterialItem, NoteItem, SessionItem, User } from '../types';
+import { SessionModal } from './SessionModal';
+
+interface Props {
+  courseId: number;
+  sessionId: number;
+  currentUser: User;
+  maxUploadMb: number;
+  onBackToSessions: () => void;
+  onDeleted: () => void;
+}
+
+export function SessionPage({
+  courseId,
+  sessionId,
+  currentUser,
+  maxUploadMb,
+  onBackToSessions,
+  onDeleted,
+}: Props) {
+  const { t, locale } = useI18n();
+  const [course, setCourse] = useState<CourseSummary | null>(null);
+  const [session, setSession] = useState<SessionItem | null>(null);
+  const [materials, setMaterials] = useState<MaterialItem[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [previewItem, setPreviewItem] = useState<MaterialItem | null>(null);
+  const [activeTab, setActiveTab] = useState<'materials' | 'notes'>('materials');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showEditSession, setShowEditSession] = useState(false);
+
+  // Upload state
+  const [dragging, setDragging] = useState(false);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadPrivate, setUploadPrivate] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadMsg, setUploadMsg] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const noteFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Notes editor state
+  const [showNoteForm, setShowNoteForm] = useState(false);
+  const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteContent, setNoteContent] = useState('');
+  const [notePrivate, setNotePrivate] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+
+  const isSuperAdmin = currentUser.role === 'super-admin';
+
+  const loadData = useCallback(async () => {
+    try {
+      setError('');
+      const [sRes, cRes] = await Promise.all([
+        api.getSession(sessionId),
+        api.getCourse(courseId),
+      ]);
+      setSession(sRes.session);
+      setMaterials(sRes.materials);
+      setNotes(sRes.notes);
+      setCourse(cRes.course);
+      setPreviewItem((prev) => {
+        if (prev && sRes.materials.some((m) => m.id === prev.id)) return prev;
+        return sRes.materials.find((m) => m.kind === 'video') ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('saveError'));
+    } finally {
+      setLoading(false);
+    }
+  }, [courseId, sessionId, t]);
+
+  useEffect(() => {
+    setLoading(true);
+    loadData();
+  }, [loadData]);
+
+  const canManageSession =
+    !!session && (session.author_id === currentUser.id || isSuperAdmin);
+
+  async function handleDeleteSession() {
+    if (
+      !session ||
+      !window.confirm(
+        t('confirmDeleteSession', {
+          title: session.title,
+          date: formatDateFr(session.session_date, locale),
+        }),
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteSession(session.id);
+      onDeleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
+    }
+  }
+
+  async function handleUploadFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setError('');
+    setUploadMsg('');
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      await api.uploadMaterialWithProgress(
+        sessionId,
+        files,
+        uploadTitle,
+        uploadPrivate,
+        setUploadProgress,
+      );
+      setUploadTitle('');
+      setUploadPrivate(false);
+      setUploadMsg(
+        files.length > 1
+          ? `${files.length} ${t('uploadSuccessMulti')}`
+          : t('uploadSuccessSingle'),
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('saveError'));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  function handleDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    if (e.dataTransfer.files?.length) {
+      handleUploadFiles(e.dataTransfer.files);
+    }
+  }
+
+  async function handleToggleMaterialPrivacy(m: MaterialItem) {
+    try {
+      await api.toggleMaterialPrivacy(m.id, !m.is_private);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('updateFailed'));
+    }
+  }
+
+  async function handleDeleteMaterial(m: MaterialItem) {
+    if (!window.confirm(t('confirmDeleteItem', { title: m.title }))) return;
+    try {
+      await api.deleteMaterial(m.id);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
+    }
+  }
+
+  async function handleSaveNote(e: FormEvent) {
+    e.preventDefault();
+    setSavingNote(true);
+    setError('');
+    try {
+      if (editingNote) {
+        await api.updateNote(editingNote.id, {
+          title: noteTitle,
+          content: noteContent,
+          is_private: notePrivate,
+        });
+      } else {
+        await api.createNote(sessionId, {
+          title: noteTitle,
+          content: noteContent,
+          is_private: notePrivate,
+        });
+      }
+      setShowNoteForm(false);
+      setEditingNote(null);
+      setNoteTitle('');
+      setNoteContent('');
+      setNotePrivate(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('saveError'));
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function handleUploadNoteFile(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setError('');
+    setSavingNote(true);
+    try {
+      await api.uploadNoteFile(sessionId, files[0], noteTitle, notePrivate);
+      setNoteTitle('');
+      setNotePrivate(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('saveError'));
+    } finally {
+      setSavingNote(false);
+      if (noteFileInputRef.current) noteFileInputRef.current.value = '';
+    }
+  }
+
+  async function handleToggleNotePrivacy(n: NoteItem) {
+    try {
+      await api.toggleNotePrivacy(n.id, !n.is_private);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('updateFailed'));
+    }
+  }
+
+  async function handleDeleteNote(n: NoteItem) {
+    if (!window.confirm(t('confirmDeleteNote', { title: n.title }))) return;
+    try {
+      await api.deleteNote(n.id);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
+    }
+  }
+
+  function isPdf(m: MaterialItem) {
+    return m.mime_type === 'application/pdf' || m.original_filename.toLowerCase().endsWith('.pdf');
+  }
+
+  function isImage(m: MaterialItem) {
+    return m.mime_type.startsWith('image/');
+  }
+
+  function isTextLike(m: MaterialItem) {
+    return (
+      m.mime_type.startsWith('text/') ||
+      /\.(md|txt|csv|json|log)$/i.test(m.original_filename)
+    );
+  }
+
+  if (loading) {
+    return <div className="empty-state">{t('loading')}</div>;
+  }
+
+  if (!session) {
+    return (
+      <div className="empty-state">
+        <h3>{error || t('courseNotFound')}</h3>
+        <button type="button" className="btn btn-secondary" onClick={onBackToSessions}>
+          <ArrowLeft size={16} /> {t('backToSessions')}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={onBackToSessions}
+        style={{ marginBottom: '0.85rem' }}
+      >
+        <ArrowLeft size={16} /> {t('backToSessions')}
+        {course ? ` — ${course.title}` : ''}
+      </button>
+
+      {error && <div className="alert-error">{error}</div>}
+
+      {/* Session Hero Header */}
+      <div
+        className="detail-hero"
+        style={{ borderTop: `4px solid ${course?.cover_color || 'var(--accent)'}` }}
+      >
+        <div className="detail-hero-top">
+          <div style={{ flex: '1 1 320px' }}>
+            <div className="detail-meta-row">
+              {course && <span className="tag tag-neutral">{course.title}</span>}
+              <span className="tag mono">
+                <Calendar size={12} /> {formatDateFr(session.session_date, locale)}
+              </span>
+              {session.duration_minutes && (
+                <span className="tag tag-neutral mono">
+                  <Clock size={12} /> {session.duration_minutes} {t('minUnit')}
+                </span>
+              )}
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                {t('addedBy')} <strong>{session.author_name}</strong>
+              </span>
+            </div>
+            <h1 style={{ fontSize: 'clamp(1.4rem, 2.5vw, 1.9rem)', marginBottom: '0.35rem' }}>
+              {session.title}
+            </h1>
+            {session.summary && (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.94rem', maxWidth: 780 }}>
+                {session.summary}
+              </p>
+            )}
+          </div>
+
+          {canManageSession && (
+            <div style={{ display: 'flex', gap: '0.45rem' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowEditSession(true)}
+              >
+                <Edit3 size={14} /> {t('edit')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={handleDeleteSession}
+                aria-label={t('delete')}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Full-Width Session Content (Videos/Docs + Notes) */}
+      <section className="panel">
+        <div className="tabs">
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'materials' ? 'active' : ''}`}
+            onClick={() => setActiveTab('materials')}
+          >
+            <Film size={16} /> {t('tabMaterials')} ({materials.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === 'notes' ? 'active' : ''}`}
+            onClick={() => setActiveTab('notes')}
+          >
+            <StickyNote size={16} /> {t('tabNotes')} ({notes.length})
+          </button>
+        </div>
+
+        {activeTab === 'materials' ? (
+          <div>
+            {previewItem && (
+              <div className="preview-box">
+                <div className="preview-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+                    {previewItem.kind === 'video' ? (
+                      <Film size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    ) : (
+                      <FileText size={16} style={{ color: 'var(--info)', flexShrink: 0 }} />
+                    )}
+                    <strong style={{ fontSize: '0.9rem' }}>{previewItem.title}</strong>
+                    {previewItem.is_private && (
+                      <span className="tag tag-private" style={{ padding: '0.1rem 0.45rem' }}>
+                        <Lock size={10} /> {t('privateLabel')}
+                      </span>
+                    )}
+                    <span className="mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                      {formatBytes(previewItem.size_bytes)}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      href={materialDownloadUrl(previewItem.id)}
+                      download={previewItem.original_filename}
+                    >
+                      <Download size={14} /> {t('download')}
+                    </a>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      onClick={() => setPreviewItem(null)}
+                      aria-label={t('closePreview')}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                {previewItem.kind === 'video' ? (
+                  <video
+                    key={previewItem.id}
+                    className="preview-video"
+                    controls
+                    preload="metadata"
+                    src={materialStreamUrl(previewItem.id)}
+                  >
+                    {t('videoNotSupported')}
+                  </video>
+                ) : isPdf(previewItem) ? (
+                  <iframe
+                    key={previewItem.id}
+                    className="preview-iframe"
+                    src={materialStreamUrl(previewItem.id)}
+                    title={previewItem.title}
+                  />
+                ) : isImage(previewItem) ? (
+                  <div style={{ padding: '1rem' }}>
+                    <img
+                      className="preview-image"
+                      src={materialStreamUrl(previewItem.id)}
+                      alt={previewItem.title}
+                    />
+                  </div>
+                ) : isTextLike(previewItem) ? (
+                  <iframe
+                    key={previewItem.id}
+                    className="preview-iframe"
+                    src={materialStreamUrl(previewItem.id)}
+                    title={previewItem.title}
+                  />
+                ) : (
+                  <div className="empty-state" style={{ padding: '2rem' }}>
+                    <FileText size={32} />
+                    <p style={{ fontSize: '0.88rem' }}>
+                      {t('noPreviewAvailable')} <strong>{t('download')}</strong>.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div
+              className={`dropzone ${dragging ? 'dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                accept="video/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.zip,.png,.jpg,.jpeg,.webp"
+                onChange={(e) => {
+                  if (e.target.files) handleUploadFiles(e.target.files);
+                }}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.75rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <input
+                  className="form-control"
+                  style={{ maxWidth: 260, padding: '0.45rem 0.75rem', fontSize: '0.85rem' }}
+                  type="text"
+                  placeholder={t('uploadTitlePlaceholder')}
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                />
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={uploadPrivate}
+                    onChange={(e) => setUploadPrivate(e.target.checked)}
+                  />
+                  <span>{t('privateLabel')}</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={15} /> {t('uploadBtn')}
+                </button>
+              </div>
+              <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.55rem' }}>
+                {t('dropzoneHint')} {maxUploadMb} {t('mbUnit')})
+              </p>
+              {uploading && (
+                <div className="progress-bar">
+                  <div className="progress-bar-fill" style={{ width: `${uploadProgress}%` }} />
+                </div>
+              )}
+              {uploadMsg && (
+                <div
+                  className="alert-success"
+                  style={{ marginTop: '0.75rem', marginBottom: 0, textAlign: 'start' }}
+                >
+                  {uploadMsg}
+                </div>
+              )}
+            </div>
+
+            {materials.length === 0 ? (
+              <div className="empty-state" style={{ padding: '2rem 1rem' }}>
+                <Film size={30} />
+                <p style={{ fontSize: '0.88rem' }}>{t('noMaterials')}</p>
+              </div>
+            ) : (
+              <div className="resource-list">
+                {materials.map((m) => {
+                  const canManage = m.uploader_id === currentUser.id || isSuperAdmin;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`resource-row ${previewItem?.id === m.id ? 'selected' : ''}`}
+                    >
+                      <div className="resource-info">
+                        <div className={`resource-icon ${m.kind}`}>
+                          {m.kind === 'video' ? <Film size={18} /> : <FileText size={18} />}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="resource-title" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            <span>{m.title}</span>
+                            {m.is_private && (
+                              <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
+                                <Lock size={10} /> {t('privateLabel')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="resource-meta">
+                            <span>{m.kind === 'video' ? t('kindVideo') : t('kindDocument')}</span>
+                            <span>•</span>
+                            <span className="mono">{formatBytes(m.size_bytes)}</span>
+                            <span>•</span>
+                            <span>{m.uploader_name}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="resource-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setPreviewItem(m)}
+                        >
+                          <Eye size={14} /> {m.kind === 'video' ? t('play') : t('preview')}
+                        </button>
+                        <a
+                          className="btn btn-secondary btn-sm"
+                          href={materialDownloadUrl(m.id)}
+                          download={m.original_filename}
+                          title={t('download')}
+                        >
+                          <Download size={14} />
+                        </a>
+                        {canManage && (
+                          <>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${m.is_private ? 'btn-danger' : 'btn-secondary'}`}
+                              onClick={() => handleToggleMaterialPrivacy(m)}
+                              title={m.is_private ? t('makePublic') : t('makePrivate')}
+                            >
+                              {m.is_private ? <Lock size={14} /> : <Globe size={14} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDeleteMaterial(m)}
+                              title={t('delete')}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.65rem',
+                flexWrap: 'wrap',
+                marginBottom: '1.15rem',
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setEditingNote(null);
+                  setNoteTitle('');
+                  setNoteContent('');
+                  setNotePrivate(false);
+                  setShowNoteForm((v) => !v);
+                }}
+              >
+                <Plus size={15} /> {t('writeNote')}
+              </button>
+
+              <input
+                ref={noteFileInputRef}
+                type="file"
+                hidden
+                accept=".pdf,.md,.txt,.doc,.docx,.odt,.png,.jpg,.jpeg"
+                onChange={(e) => handleUploadNoteFile(e.target.files)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={savingNote}
+                onClick={() => noteFileInputRef.current?.click()}
+              >
+                <Upload size={15} /> {t('importNoteFile')}
+              </button>
+            </div>
+
+            {showNoteForm && (
+              <form
+                onSubmit={handleSaveNote}
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 14,
+                  padding: '1.1rem',
+                  marginBottom: '1.25rem',
+                }}
+              >
+                <div className="form-group">
+                  <label htmlFor="note-title">{t('noteTitleLabel')}</label>
+                  <input
+                    id="note-title"
+                    className="form-control"
+                    type="text"
+                    placeholder={t('noteTitlePlaceholder')}
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="note-content">{t('noteContentLabel')}</label>
+                  <textarea
+                    id="note-content"
+                    className="form-control mono"
+                    style={{ minHeight: 150, fontSize: '0.86rem' }}
+                    placeholder="# ..."
+                    value={noteContent}
+                    onChange={(e) => setNoteContent(e.target.value)}
+                  />
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.5rem',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={notePrivate}
+                      onChange={(e) => setNotePrivate(e.target.checked)}
+                    />
+                    <span>{t('notePrivateCheckbox')}</span>
+                  </label>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setShowNoteForm(false);
+                        setEditingNote(null);
+                      }}
+                    >
+                      {t('cancel')}
+                    </button>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={savingNote}>
+                      {savingNote ? t('saving') : editingNote ? t('update') : t('publishNote')}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {notes.length === 0 ? (
+              <div className="empty-state" style={{ padding: '2rem 1rem' }}>
+                <StickyNote size={30} />
+                <p style={{ fontSize: '0.88rem' }}>{t('noNotes')}</p>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                {notes.map((n) => {
+                  const canManage = n.author_id === currentUser.id || isSuperAdmin;
+                  return (
+                    <article key={n.id} className="note-card">
+                      <div className="note-header">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+                          <div className="resource-icon note">
+                            <StickyNote size={18} />
+                          </div>
+                          <div>
+                            <h3 style={{ fontSize: '0.98rem', display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                              <span>{n.title}</span>
+                              {n.is_private && (
+                                <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
+                                  <Lock size={10} /> {t('privateLabelFem')}
+                                </span>
+                              )}
+                            </h3>
+                            <div className="resource-meta">
+                              <span>
+                                {t('by')} {n.author_name}
+                              </span>
+                              <span>•</span>
+                              <span>{formatDateFr(n.updated_at, locale)}</span>
+                              {n.has_file && n.original_filename && (
+                                <>
+                                  <span>•</span>
+                                  <span className="tag tag-success" style={{ padding: '0.1rem 0.5rem' }}>
+                                    {n.original_filename} ({formatBytes(n.size_bytes)})
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="resource-actions">
+                          <a
+                            className="btn btn-secondary btn-sm"
+                            href={noteDownloadUrl(n.id)}
+                            download={n.original_filename ?? `${n.title}.md`}
+                          >
+                            <Download size={14} /> {t('download')}
+                          </a>
+                          {canManage && (
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${n.is_private ? 'btn-danger' : 'btn-secondary'}`}
+                              onClick={() => handleToggleNotePrivacy(n)}
+                              title={n.is_private ? t('makePublicFem') : t('makePrivateFem')}
+                            >
+                              {n.is_private ? <Lock size={14} /> : <Globe size={14} />}
+                            </button>
+                          )}
+                          {canManage && !n.has_file && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                setEditingNote(n);
+                                setNoteTitle(n.title);
+                                setNoteContent(n.content);
+                                setNotePrivate(n.is_private);
+                                setShowNoteForm(true);
+                              }}
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                          )}
+                          {canManage && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDeleteNote(n)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {n.content.trim() && <div className="note-content">{n.content}</div>}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {showEditSession && (
+        <SessionModal
+          courseId={courseId}
+          session={session}
+          onClose={() => setShowEditSession(false)}
+          onSaved={() => {
+            setShowEditSession(false);
+            loadData();
+          }}
+        />
+      )}
+    </div>
+  );
+}

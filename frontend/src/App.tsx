@@ -17,6 +17,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AuthView } from './components/AuthView';
 import { CourseDetail } from './components/CourseDetail';
 import { CourseModal } from './components/CourseModal';
+import { SessionPage } from './components/SessionPage';
 import { LanguageSelect, useI18n } from './i18n';
 import type { CourseSummary, User } from './types';
 
@@ -49,8 +50,9 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState('Toutes');
   const [loadingCourses, setLoadingCourses] = useState(false);
 
-  const [view, setView] = useState<'catalog' | 'course' | 'admin'>('catalog');
+  const [view, setView] = useState<'catalog' | 'course' | 'session' | 'admin'>('catalog');
   const [activeCourseId, setActiveCourseId] = useState<number | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
   const [showCreateCourse, setShowCreateCourse] = useState(false);
 
   useEffect(() => {
@@ -248,6 +250,22 @@ export default function App() {
             onBack={() => setView('catalog')}
             onOpenCourse={(cid) => {
               setActiveCourseId(cid);
+              setActiveSessionId(null);
+              setView('course');
+            }}
+          />
+        ) : view === 'session' && activeCourseId !== null && activeSessionId !== null ? (
+          <SessionPage
+            courseId={activeCourseId}
+            sessionId={activeSessionId}
+            currentUser={user}
+            maxUploadMb={maxUploadMb}
+            onBackToSessions={() => {
+              setActiveSessionId(null);
+              setView('course');
+            }}
+            onDeleted={() => {
+              setActiveSessionId(null);
               setView('course');
             }}
           />
@@ -255,15 +273,20 @@ export default function App() {
           <CourseDetail
             courseId={activeCourseId}
             currentUser={user}
-            maxUploadMb={maxUploadMb}
             onBack={() => {
               setActiveCourseId(null);
+              setActiveSessionId(null);
               setView('catalog');
             }}
             onDeleted={() => {
               setActiveCourseId(null);
+              setActiveSessionId(null);
               setView('catalog');
               loadCourses();
+            }}
+            onOpenSession={(sid) => {
+              setActiveSessionId(sid);
+              setView('session');
             }}
           />
         ) : (

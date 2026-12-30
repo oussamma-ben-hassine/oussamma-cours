@@ -243,6 +243,17 @@ export const api = {
 
   adminUsers: () => request<{ users: AdminUserSummary[] }>('/api/admin/users'),
 
+  adminCreateUser: (payload: {
+    display_name: string;
+    email: string;
+    password: string;
+    role: string;
+  }) =>
+    request<{ ok: boolean; id: number }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   adminUpdateUserRole: (id: number, role: string) =>
     request<{ ok: boolean }>(`/api/admin/users/${id}/role`, {
       method: 'PUT',

@@ -2051,6 +2051,101 @@ pub async fn admin_logs_handler(
     Ok(Json(json!({ "logs": logs })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AdminCreateUserPayload {
+    pub email: String,
+    pub display_name: String,
+    pub password: String,
+    pub role: Option<String>,
+}
+
+pub async fn admin_create_user_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(payload): Json<AdminCreateUserPayload>,
+) -> ApiResult {
+    if !auth.is_super_admin() {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "Accès réservé au Super-Admin.",
+        ));
+    }
+
+    let email = payload.email.trim().to_lowercase();
+    let display_name = payload.display_name.trim().to_string();
+    let password = payload.password;
+    let role = payload.role.unwrap_or_else(|| "member".to_string());
+    if !matches!(role.as_str(), "super-admin" | "admin" | "member") {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Rôle invalide."));
+    }
+    if email.is_empty() || !email.contains('@') {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Adresse e-mail invalide."));
+    }
+    if display_name.chars().count() < 2 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Le nom affiché doit contenir au moins 2 caractères.",
+        ));
+    }
+    if password.len() < 6 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Le mot de passe doit contenir au moins 6 caractères.",
+        ));
+    }
+
+    let pw_hash = crate::auth::hash_password(&password)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let now = Utc::now().to_rfc3339();
+    let ip = extract_ip(&headers);
+
+    let uid = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DB lock error"))?;
+
+        let existing: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE email = ?1",
+                params![email],
+                |r| r.get(0),
+            )
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if existing > 0 {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Un compte existe déjà avec cet e-mail.",
+            ));
+        }
+
+        conn.execute(
+            "INSERT INTO users (email, display_name, password_hash, role, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![email, display_name, pw_hash, role, now],
+        )
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let new_id = conn.last_insert_rowid();
+        log_activity(
+            &conn,
+            Some(auth.id),
+            &auth.email,
+            &auth.display_name,
+            "create_user",
+            Some("user"),
+            Some(new_id),
+            Some(&display_name),
+            &format!("Compte créé par Super-Admin ({email}, rôle: {role})"),
+            ip.as_deref(),
+        );
+        new_id
+    };
+
+    Ok(Json(json!({ "ok": true, "id": uid })))
+}
+
 pub async fn admin_users_handler(
     State(state): State<AppState>,
     auth: AuthUser,

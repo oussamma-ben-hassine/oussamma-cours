@@ -15,7 +15,9 @@ import {
   Shield,
   Trash2,
   Unlink,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { adminGdriveStartUrl, api, formatDateFr, formatDateTimeFr } from '../api';
 import { useI18n, type TranslationKey } from '../i18n';
@@ -31,6 +33,7 @@ const ACTION_META: Record<string, { key: TranslationKey; cls: string }> = {
   login: { key: 'act_login', cls: 'tag-info' },
   login_sso: { key: 'act_login_sso', cls: 'tag-info' },
   register: { key: 'act_register', cls: 'tag-success' },
+  create_user: { key: 'act_create_user', cls: 'tag-success' },
   view_course: { key: 'act_view_course', cls: 'tag-neutral' },
   view_session: { key: 'act_view_session', cls: 'tag-neutral' },
   view_material: { key: 'act_view_material', cls: 'tag-info' },
@@ -74,6 +77,14 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
 
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [courses, setCourses] = useState<CourseSummary[]>([]);
+
+  // Create user modal state
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserRole, setNewUserRole] = useState('member');
+  const [creatingUser, setCreatingUser] = useState(false);
 
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [storageMode, setStorageMode] = useState<'local' | 'gdrive'>('local');
@@ -439,62 +450,189 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
 
         {/* ================= USERS TAB ================= */}
         {tab === 'users' && (
-          <div className="table-wrap">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>{t('colUser')}</th>
-                  <th>{t('colRole')}</th>
-                  <th>{t('colCourses')}</th>
-                  <th>{t('colUploads')}</th>
-                  <th>{t('colNotes')}</th>
-                  <th>{t('colLastLogin')}</th>
-                  <th>{t('colActions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{u.display_name}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {u.email}
-                      </div>
-                    </td>
-                    <td>
-                      <select
-                        className="theme-select"
-                        value={u.role}
-                        onChange={(e) => handleRoleChange(u, e.target.value)}
-                        aria-label={u.display_name}
-                      >
-                        <option value="member">{t('roleMember')}</option>
-                        <option value="admin">{t('roleAdmin')}</option>
-                        <option value="super-admin">{t('roleSuperAdmin')}</option>
-                      </select>
-                    </td>
-                    <td className="mono">{u.course_count}</td>
-                    <td className="mono">{u.material_count}</td>
-                    <td className="mono">{u.note_count}</td>
-                    <td className="mono" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
-                      {u.last_login_at ? formatDateTimeFr(u.last_login_at, locale) : '—'}
-                    </td>
-                    <td>
-                      {u.id !== currentUser.id && (
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDeleteUser(u)}
-                          title={t('delete')}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </td>
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.9rem' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setNewUserName('');
+                  setNewUserEmail('');
+                  setNewUserPassword('');
+                  setNewUserRole('member');
+                  setError('');
+                  setShowCreateUser(true);
+                }}
+              >
+                <UserPlus size={15} /> {t('createUserBtn')}
+              </button>
+            </div>
+            <div className="table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>{t('colUser')}</th>
+                    <th>{t('colRole')}</th>
+                    <th>{t('colCourses')}</th>
+                    <th>{t('colUploads')}</th>
+                    <th>{t('colNotes')}</th>
+                    <th>{t('colLastLogin')}</th>
+                    <th>{t('colActions')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{u.display_name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                          {u.email}
+                        </div>
+                      </td>
+                      <td>
+                        <select
+                          className="theme-select"
+                          value={u.role}
+                          onChange={(e) => handleRoleChange(u, e.target.value)}
+                          aria-label={u.display_name}
+                        >
+                          <option value="member">{t('roleMember')}</option>
+                          <option value="admin">{t('roleAdmin')}</option>
+                          <option value="super-admin">{t('roleSuperAdmin')}</option>
+                        </select>
+                      </td>
+                      <td className="mono">{u.course_count}</td>
+                      <td className="mono">{u.material_count}</td>
+                      <td className="mono">{u.note_count}</td>
+                      <td className="mono" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                        {u.last_login_at ? formatDateTimeFr(u.last_login_at, locale) : '—'}
+                      </td>
+                      <td>
+                        {u.id !== currentUser.id && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => handleDeleteUser(u)}
+                            title={t('delete')}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {showCreateUser && (
+              <div className="modal-backdrop" onClick={() => setShowCreateUser(false)}>
+                <div className="modal" onClick={(e) => e.stopPropagation()}>
+                  <div className="modal-header">
+                    <h2>{t('createUserTitle')}</h2>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      onClick={() => setShowCreateUser(false)}
+                      aria-label={t('close')}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setCreatingUser(true);
+                      setError('');
+                      setNotice('');
+                      try {
+                        await api.adminCreateUser({
+                          display_name: newUserName,
+                          email: newUserEmail,
+                          password: newUserPassword,
+                          role: newUserRole,
+                        });
+                        setShowCreateUser(false);
+                        setNotice(t('userCreatedNotice'));
+                        await loadUsers();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : t('saveError'));
+                      } finally {
+                        setCreatingUser(false);
+                      }
+                    }}
+                  >
+                    <div className="form-group">
+                      <label htmlFor="admin-new-name">{t('fullName')}</label>
+                      <input
+                        id="admin-new-name"
+                        className="form-control"
+                        type="text"
+                        placeholder={t('fullNamePlaceholder')}
+                        value={newUserName}
+                        onChange={(e) => setNewUserName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="admin-new-email">{t('email')}</label>
+                      <input
+                        id="admin-new-email"
+                        className="form-control"
+                        type="email"
+                        dir="ltr"
+                        placeholder={t('emailPlaceholder')}
+                        value={newUserEmail}
+                        onChange={(e) => setNewUserEmail(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="form-row">
+                      <div className="form-group">
+                        <label htmlFor="admin-new-pass">{t('password')}</label>
+                        <input
+                          id="admin-new-pass"
+                          className="form-control"
+                          type="password"
+                          dir="ltr"
+                          placeholder={t('passwordMinHint')}
+                          value={newUserPassword}
+                          onChange={(e) => setNewUserPassword(e.target.value)}
+                          required
+                          minLength={6}
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label htmlFor="admin-new-role">{t('colRole')}</label>
+                        <select
+                          id="admin-new-role"
+                          className="form-control"
+                          value={newUserRole}
+                          onChange={(e) => setNewUserRole(e.target.value)}
+                        >
+                          <option value="member">{t('roleMember')}</option>
+                          <option value="admin">{t('roleAdmin')}</option>
+                          <option value="super-admin">{t('roleSuperAdmin')}</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="modal-footer">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setShowCreateUser(false)}
+                      >
+                        {t('cancel')}
+                      </button>
+                      <button type="submit" className="btn btn-primary" disabled={creatingUser}>
+                        {creatingUser ? t('saving') : t('createUserBtn')}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
