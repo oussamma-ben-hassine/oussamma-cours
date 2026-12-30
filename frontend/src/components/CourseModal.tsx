@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { CourseSummary } from '../types';
 
 const COVER_COLORS = [
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function CourseModal({ course, onClose, onSaved }: Props) {
+  const { t } = useI18n();
   const [title, setTitle] = useState(course?.title ?? '');
   const [description, setDescription] = useState(course?.description ?? '');
   const [category, setCategory] = useState(course?.category ?? 'Développement');
@@ -51,7 +53,7 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
         onSaved(res.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setSaving(false);
     }
@@ -61,8 +63,8 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>{course ? 'Modifier le cours' : 'Nouveau cours'}</h2>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Fermer">
+          <h2>{course ? t('editCourseTitle') : t('newCourseTitle')}</h2>
+          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label={t('close')}>
             <X size={18} />
           </button>
         </div>
@@ -71,12 +73,12 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label htmlFor="course-title">Titre du cours *</label>
+            <label htmlFor="course-title">{t('courseTitleLabel')}</label>
             <input
               id="course-title"
               className="form-control"
               type="text"
-              placeholder="Ex. Mathématiques appliquées"
+              placeholder={t('courseTitlePlaceholder')}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required
@@ -84,11 +86,11 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
           </div>
 
           <div className="form-group">
-            <label htmlFor="course-desc">Description</label>
+            <label htmlFor="course-desc">{t('descriptionLabel')}</label>
             <textarea
               id="course-desc"
               className="form-control"
-              placeholder="Objectifs, prérequis et contenu global du cours..."
+              placeholder={t('courseDescPlaceholder')}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
@@ -96,35 +98,35 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
 
           <div className="form-row">
             <div className="form-group">
-              <label htmlFor="course-cat">Catégorie / Matière</label>
+              <label htmlFor="course-cat">{t('categoryLabel')}</label>
               <input
                 id="course-cat"
                 className="form-control"
                 type="text"
-                placeholder="Ex. Développement, Physique..."
+                placeholder={t('categoryPlaceholder')}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
               />
             </div>
 
             <div className="form-group">
-              <label htmlFor="course-level">Niveau</label>
+              <label htmlFor="course-level">{t('levelLabel')}</label>
               <select
                 id="course-level"
                 className="form-control"
                 value={level}
                 onChange={(e) => setLevel(e.target.value)}
               >
-                <option value="Débutant">Débutant</option>
-                <option value="Intermédiaire">Intermédiaire</option>
-                <option value="Avancé">Avancé</option>
-                <option value="Tous niveaux">Tous niveaux</option>
+                <option value="Débutant">{t('levelBeginner')}</option>
+                <option value="Intermédiaire">{t('levelIntermediate')}</option>
+                <option value="Avancé">{t('levelAdvanced')}</option>
+                <option value="Tous niveaux">{t('levelAll')}</option>
               </select>
             </div>
           </div>
 
           <div className="form-group">
-            <label>Couleur de couverture</label>
+            <label>{t('coverColorLabel')}</label>
             <div className="color-swatches">
               {COVER_COLORS.map((c) => (
                 <button
@@ -133,7 +135,7 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
                   className={`swatch ${coverColor === c ? 'active' : ''}`}
                   style={{ backgroundColor: c }}
                   onClick={() => setCoverColor(c)}
-                  aria-label={`Couleur ${c}`}
+                  aria-label={c}
                 />
               ))}
             </div>
@@ -146,16 +148,16 @@ export function CourseModal({ course, onClose, onSaved }: Props) {
                 checked={isPrivate}
                 onChange={(e) => setIsPrivate(e.target.checked)}
               />
-              <span>Cours privé (visible uniquement par moi et le Super-Admin)</span>
+              <span>{t('coursePrivateCheckbox')}</span>
             </label>
           </div>
 
           <div className="modal-footer">
             <button type="button" className="btn btn-secondary" onClick={onClose}>
-              Annuler
+              {t('cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? 'Enregistrement...' : course ? 'Mettre à jour' : 'Créer le cours'}
+              {saving ? t('saving') : course ? t('update') : t('createCourseBtn')}
             </button>
           </div>
         </form>

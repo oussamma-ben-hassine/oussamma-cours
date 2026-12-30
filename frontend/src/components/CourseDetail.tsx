@@ -25,6 +25,7 @@ import {
   materialStreamUrl,
   noteDownloadUrl,
 } from '../api';
+import { useI18n } from '../i18n';
 import type { CourseSummary, MaterialItem, NoteItem, SessionItem, User } from '../types';
 import { CourseModal } from './CourseModal';
 import { SessionModal } from './SessionModal';
@@ -38,6 +39,7 @@ interface Props {
 }
 
 export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDeleted }: Props) {
+  const { t, locale } = useI18n();
   const [course, setCourse] = useState<CourseSummary | null>(null);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
@@ -96,12 +98,12 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
           return res.sessions[0]?.id ?? null;
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Erreur de chargement du cours.');
+        setError(err instanceof Error ? err.message : t('saveError'));
       } finally {
         setLoading(false);
       }
     },
-    [courseId],
+    [courseId, t],
   );
 
   const loadSession = useCallback(async (sid: number) => {
@@ -115,9 +117,9 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
         return res.materials.find((m) => m.kind === 'video') ?? null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur de chargement de la séance.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     loadCourse();
@@ -150,31 +152,31 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       await api.toggleCoursePrivacy(course.id, !course.is_private);
       await loadCourse(selectedSessionId ?? undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de modifier la visibilité.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     }
   }
 
   async function handleDeleteCourse() {
-    if (!course || !window.confirm(`Supprimer le cours « ${course.title} » et toutes ses séances ?`)) {
+    if (!course || !window.confirm(t('confirmDeleteCourse', { title: course.title }))) {
       return;
     }
     try {
       await api.deleteCourse(course.id);
       onDeleted();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
   async function handleDeleteSession(s: SessionItem) {
-    if (!window.confirm(`Supprimer la séance « ${s.title} » (${formatDateFr(s.session_date)}) ?`)) {
+    if (!window.confirm(t('confirmDeleteSession', { title: s.title, date: formatDateFr(s.session_date, locale) }))) {
       return;
     }
     try {
       await api.deleteSession(s.id);
       await loadCourse();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
@@ -198,12 +200,12 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       setUploadPrivate(false);
       setUploadMsg(
         files.length > 1
-          ? `${files.length} fichiers ajoutés avec succès.`
-          : 'Fichier ajouté avec succès.',
+          ? `${files.length} ${t('uploadSuccessMulti')}`
+          : t('uploadSuccessSingle'),
       );
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors du téléversement.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -224,17 +226,17 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       await api.toggleMaterialPrivacy(m.id, !m.is_private);
       await loadSession(selectedSessionId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Modification impossible.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     }
   }
 
   async function handleDeleteMaterial(m: MaterialItem) {
-    if (!selectedSessionId || !window.confirm(`Supprimer « ${m.title} » ?`)) return;
+    if (!selectedSessionId || !window.confirm(t('confirmDeleteItem', { title: m.title }))) return;
     try {
       await api.deleteMaterial(m.id);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
@@ -264,7 +266,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       setNotePrivate(false);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur de sauvegarde de la note.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setSavingNote(false);
     }
@@ -280,7 +282,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       setNotePrivate(false);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur d’envoi du fichier de note.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setSavingNote(false);
       if (noteFileInputRef.current) noteFileInputRef.current.value = '';
@@ -293,17 +295,17 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
       await api.toggleNotePrivacy(n.id, !n.is_private);
       await loadSession(selectedSessionId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Modification impossible.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     }
   }
 
   async function handleDeleteNote(n: NoteItem) {
-    if (!selectedSessionId || !window.confirm(`Supprimer la note « ${n.title} » ?`)) return;
+    if (!selectedSessionId || !window.confirm(t('confirmDeleteNote', { title: n.title }))) return;
     try {
       await api.deleteNote(n.id);
       await Promise.all([loadSession(selectedSessionId), loadCourse(selectedSessionId)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
@@ -323,15 +325,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
   }
 
   if (loading) {
-    return <div className="empty-state">Chargement du cours...</div>;
+    return <div className="empty-state">{t('loadingCourse')}</div>;
   }
 
   if (!course) {
     return (
       <div className="empty-state">
-        <h3>{error || 'Cours introuvable'}</h3>
+        <h3>{error || t('courseNotFound')}</h3>
         <button type="button" className="btn btn-secondary" onClick={onBack}>
-          <ArrowLeft size={16} /> Retour aux cours
+          <ArrowLeft size={16} /> {t('backToCourses')}
         </button>
       </div>
     );
@@ -345,7 +347,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
         onClick={onBack}
         style={{ marginBottom: '0.85rem' }}
       >
-        <ArrowLeft size={16} /> Tous les cours
+        <ArrowLeft size={16} /> {t('allCoursesBack')}
       </button>
 
       {error && <div className="alert-error">{error}</div>}
@@ -359,15 +361,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
               <span className="tag tag-neutral">{course.level}</span>
               {course.is_private ? (
                 <span className="tag tag-private">
-                  <Lock size={11} /> Privé
+                  <Lock size={11} /> {t('privateLabel')}
                 </span>
               ) : (
                 <span className="tag tag-success">
-                  <Globe size={11} /> Public
+                  <Globe size={11} /> {t('publicLabel')}
                 </span>
               )}
               <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Par <strong>{course.author_name}</strong>
+                {t('by')} <strong>{course.author_name}</strong>
               </span>
             </div>
             <h1 style={{ fontSize: 'clamp(1.45rem, 2.5vw, 1.95rem)', marginBottom: '0.45rem' }}>
@@ -389,16 +391,20 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
               }}
             >
               <span className="stat-item">
-                <Calendar size={14} /> {course.session_count} séance{course.session_count > 1 ? 's' : ''}
+                <Calendar size={14} /> {course.session_count}{' '}
+                {course.session_count > 1 ? t('sessionPlural') : t('sessionSingular')}
               </span>
               <span className="stat-item">
-                <Film size={14} /> {course.video_count} vidéo{course.video_count > 1 ? 's' : ''}
+                <Film size={14} /> {course.video_count}{' '}
+                {course.video_count > 1 ? t('videoPlural') : t('videoSingular')}
               </span>
               <span className="stat-item">
-                <FileText size={14} /> {course.document_count} document{course.document_count > 1 ? 's' : ''}
+                <FileText size={14} /> {course.document_count}{' '}
+                {course.document_count > 1 ? t('docPlural') : t('docSingular')}
               </span>
               <span className="stat-item">
-                <StickyNote size={14} /> {course.note_count} note{course.note_count > 1 ? 's' : ''}
+                <StickyNote size={14} /> {course.note_count}{' '}
+                {course.note_count > 1 ? t('notePlural') : t('noteSingular')}
               </span>
             </div>
           </div>
@@ -409,7 +415,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
               className="btn btn-primary btn-sm"
               onClick={() => setSessionModal({ open: true, editing: null })}
             >
-              <Plus size={16} /> Nouvelle séance
+              <Plus size={16} /> {t('newSession')}
             </button>
             {canManageCourse && (
               <>
@@ -417,15 +423,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   type="button"
                   className={`btn btn-sm ${course.is_private ? 'btn-danger' : 'btn-secondary'}`}
                   onClick={handleToggleCoursePrivacy}
-                  title="Basculer entre Public et Privé"
+                  title={t('privacyToggleTitle')}
                 >
                   {course.is_private ? (
                     <>
-                      <Lock size={14} /> Privé
+                      <Lock size={14} /> {t('privateLabel')}
                     </>
                   ) : (
                     <>
-                      <Globe size={14} /> Public
+                      <Globe size={14} /> {t('publicLabel')}
                     </>
                   )}
                 </button>
@@ -434,9 +440,9 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   className="btn btn-secondary btn-sm"
                   onClick={() => setShowEditCourse(true)}
                 >
-                  <Edit3 size={15} /> Modifier
+                  <Edit3 size={15} /> {t('edit')}
                 </button>
-                <button type="button" className="btn btn-danger btn-sm" onClick={handleDeleteCourse}>
+                <button type="button" className="btn btn-danger btn-sm" onClick={handleDeleteCourse} aria-label={t('delete')}>
                   <Trash2 size={15} />
                 </button>
               </>
@@ -450,27 +456,27 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
         {/* Sessions Sidebar */}
         <aside className="panel">
           <div className="panel-header">
-            <h2>Séances par date</h2>
+            <h2>{t('sessionsByDate')}</h2>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => setSortAsc((v) => !v)}
-              title="Inverser l'ordre chronologique"
+              title={t('sortTooltip')}
             >
-              <ArrowUpDown size={14} /> {sortAsc ? 'Ancien' : 'Récent'}
+              <ArrowUpDown size={14} /> {sortAsc ? t('sortOldest') : t('sortNewest')}
             </button>
           </div>
 
           {sortedSessions.length === 0 ? (
             <div className="empty-state" style={{ padding: '1.75rem 0.5rem' }}>
               <Calendar size={28} />
-              <p style={{ fontSize: '0.86rem' }}>Aucune séance pour ce cours.</p>
+              <p style={{ fontSize: '0.86rem' }}>{t('noSessions')}</p>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => setSessionModal({ open: true, editing: null })}
               >
-                <Plus size={15} /> Ajouter la 1ère séance
+                <Plus size={15} /> {t('addFirstSession')}
               </button>
             </div>
           ) : (
@@ -483,10 +489,10 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   onClick={() => setSelectedSessionId(s.id)}
                 >
                   <span className="session-date">
-                    <Calendar size={12} /> {formatDateFr(s.session_date)}
+                    <Calendar size={12} /> {formatDateFr(s.session_date, locale)}
                     {s.duration_minutes ? (
-                      <span style={{ color: 'var(--text-muted)', marginLeft: 'auto' }}>
-                        {s.duration_minutes} min
+                      <span style={{ color: 'var(--text-muted)', marginInlineStart: 'auto' }}>
+                        {s.duration_minutes} {t('minUnit')}
                       </span>
                     ) : null}
                   </span>
@@ -513,10 +519,8 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
           {!sessionDetail ? (
             <div className="empty-state">
               <Calendar size={34} />
-              <h3>Sélectionnez ou créez une séance</h3>
-              <p style={{ maxWidth: 380, fontSize: '0.88rem' }}>
-                Chaque séance regroupe ses vidéos, documents et notes classés par date.
-              </p>
+              <h3>{t('selectSessionTitle')}</h3>
+              <p style={{ maxWidth: 380, fontSize: '0.88rem' }}>{t('selectSessionDesc')}</p>
             </div>
           ) : (
             <>
@@ -533,15 +537,15 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                 <div>
                   <div className="detail-meta-row">
                     <span className="tag mono">
-                      <Calendar size={12} /> {formatDateFr(sessionDetail.session_date)}
+                      <Calendar size={12} /> {formatDateFr(sessionDetail.session_date, locale)}
                     </span>
                     {sessionDetail.duration_minutes && (
                       <span className="tag tag-neutral mono">
-                        <Clock size={12} /> {sessionDetail.duration_minutes} min
+                        <Clock size={12} /> {sessionDetail.duration_minutes} {t('minUnit')}
                       </span>
                     )}
                     <span style={{ fontSize: '0.79rem', color: 'var(--text-muted)' }}>
-                      Ajoutée par {sessionDetail.author_name}
+                      {t('addedBy')} {sessionDetail.author_name}
                     </span>
                   </div>
                   <h2 style={{ fontSize: '1.35rem' }}>{sessionDetail.title}</h2>
@@ -565,12 +569,13 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                       className="btn btn-secondary btn-sm"
                       onClick={() => setSessionModal({ open: true, editing: sessionDetail })}
                     >
-                      <Edit3 size={14} /> Modifier
+                      <Edit3 size={14} /> {t('edit')}
                     </button>
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
                       onClick={() => handleDeleteSession(sessionDetail)}
+                      aria-label={t('delete')}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -585,14 +590,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   className={`tab-btn ${activeTab === 'materials' ? 'active' : ''}`}
                   onClick={() => setActiveTab('materials')}
                 >
-                  <Film size={16} /> Vidéos &amp; Documents ({materials.length})
+                  <Film size={16} /> {t('tabMaterials')} ({materials.length})
                 </button>
                 <button
                   type="button"
                   className={`tab-btn ${activeTab === 'notes' ? 'active' : ''}`}
                   onClick={() => setActiveTab('notes')}
                 >
-                  <StickyNote size={16} /> Notes ({notes.length})
+                  <StickyNote size={16} /> {t('tabNotes')} ({notes.length})
                 </button>
               </div>
 
@@ -611,7 +616,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                           <strong style={{ fontSize: '0.9rem' }}>{previewItem.title}</strong>
                           {previewItem.is_private && (
                             <span className="tag tag-private" style={{ padding: '0.1rem 0.45rem' }}>
-                              <Lock size={10} /> Privé
+                              <Lock size={10} /> {t('privateLabel')}
                             </span>
                           )}
                           <span className="mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
@@ -624,13 +629,13 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                             href={materialDownloadUrl(previewItem.id)}
                             download={previewItem.original_filename}
                           >
-                            <Download size={14} /> Télécharger
+                            <Download size={14} /> {t('download')}
                           </a>
                           <button
                             type="button"
                             className="btn btn-ghost btn-icon"
                             onClick={() => setPreviewItem(null)}
-                            aria-label="Fermer l'aperçu"
+                            aria-label={t('closePreview')}
                           >
                             <X size={16} />
                           </button>
@@ -645,7 +650,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                           preload="metadata"
                           src={materialStreamUrl(previewItem.id)}
                         >
-                          Votre navigateur ne supporte pas la lecture vidéo.
+                          {t('videoNotSupported')}
                         </video>
                       ) : isPdf(previewItem) ? (
                         <iframe
@@ -673,8 +678,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         <div className="empty-state" style={{ padding: '2rem' }}>
                           <FileText size={32} />
                           <p style={{ fontSize: '0.88rem' }}>
-                            Aperçu non disponible pour ce format. Utilisez le bouton{' '}
-                            <strong>Télécharger</strong>.
+                            {t('noPreviewAvailable')} <strong>{t('download')}</strong>.
                           </p>
                         </div>
                       )}
@@ -714,7 +718,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         className="form-control"
                         style={{ maxWidth: 260, padding: '0.45rem 0.75rem', fontSize: '0.85rem' }}
                         type="text"
-                        placeholder="Titre optionnel (ex. Vidéo partie 1)"
+                        placeholder={t('uploadTitlePlaceholder')}
                         value={uploadTitle}
                         onChange={(e) => setUploadTitle(e.target.value)}
                       />
@@ -724,7 +728,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                           checked={uploadPrivate}
                           onChange={(e) => setUploadPrivate(e.target.checked)}
                         />
-                        <span>Privé</span>
+                        <span>{t('privateLabel')}</span>
                       </label>
                       <button
                         type="button"
@@ -732,12 +736,11 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         disabled={uploading}
                         onClick={() => fileInputRef.current?.click()}
                       >
-                        <Upload size={15} /> Téléverser vidéo / document
+                        <Upload size={15} /> {t('uploadBtn')}
                       </button>
                     </div>
                     <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.55rem' }}>
-                      Glissez-déposez vos fichiers ici (MP4, WebM, PDF, DOCX, PPTX, images, ZIP — max{' '}
-                      {maxUploadMb} Mo)
+                      {t('dropzoneHint')} {maxUploadMb} {t('mbUnit')})
                     </p>
                     {uploading && (
                       <div className="progress-bar">
@@ -747,7 +750,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                     {uploadMsg && (
                       <div
                         className="alert-success"
-                        style={{ marginTop: '0.75rem', marginBottom: 0, textAlign: 'left' }}
+                        style={{ marginTop: '0.75rem', marginBottom: 0, textAlign: 'start' }}
                       >
                         {uploadMsg}
                       </div>
@@ -758,9 +761,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   {materials.length === 0 ? (
                     <div className="empty-state" style={{ padding: '2rem 1rem' }}>
                       <Film size={30} />
-                      <p style={{ fontSize: '0.88rem' }}>
-                        Aucune vidéo ni document n&apos;a encore été ajouté à cette séance.
-                      </p>
+                      <p style={{ fontSize: '0.88rem' }}>{t('noMaterials')}</p>
                     </div>
                   ) : (
                     <div className="resource-list">
@@ -780,12 +781,12 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                   <span>{m.title}</span>
                                   {m.is_private && (
                                     <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
-                                      <Lock size={10} /> Privé
+                                      <Lock size={10} /> {t('privateLabel')}
                                     </span>
                                   )}
                                 </div>
                                 <div className="resource-meta">
-                                  <span>{m.kind === 'video' ? 'Vidéo' : 'Document'}</span>
+                                  <span>{m.kind === 'video' ? t('kindVideo') : t('kindDocument')}</span>
                                   <span>•</span>
                                   <span className="mono">{formatBytes(m.size_bytes)}</span>
                                   <span>•</span>
@@ -800,13 +801,13 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                 className="btn btn-secondary btn-sm"
                                 onClick={() => setPreviewItem(m)}
                               >
-                                <Eye size={14} /> {m.kind === 'video' ? 'Lire' : 'Aperçu'}
+                                <Eye size={14} /> {m.kind === 'video' ? t('play') : t('preview')}
                               </button>
                               <a
                                 className="btn btn-secondary btn-sm"
                                 href={materialDownloadUrl(m.id)}
                                 download={m.original_filename}
-                                title="Télécharger"
+                                title={t('download')}
                               >
                                 <Download size={14} />
                               </a>
@@ -816,7 +817,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                     type="button"
                                     className={`btn btn-sm ${m.is_private ? 'btn-danger' : 'btn-secondary'}`}
                                     onClick={() => handleToggleMaterialPrivacy(m)}
-                                    title={m.is_private ? 'Rendre public' : 'Rendre privé'}
+                                    title={m.is_private ? t('makePublic') : t('makePrivate')}
                                   >
                                     {m.is_private ? <Lock size={14} /> : <Globe size={14} />}
                                   </button>
@@ -824,7 +825,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                     type="button"
                                     className="btn btn-danger btn-sm"
                                     onClick={() => handleDeleteMaterial(m)}
-                                    title="Supprimer"
+                                    title={t('delete')}
                                   >
                                     <Trash2 size={14} />
                                   </button>
@@ -860,7 +861,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                         setShowNoteForm((v) => !v);
                       }}
                     >
-                      <Plus size={15} /> Rédiger une note
+                      <Plus size={15} /> {t('writeNote')}
                     </button>
 
                     <input
@@ -876,7 +877,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                       disabled={savingNote}
                       onClick={() => noteFileInputRef.current?.click()}
                     >
-                      <Upload size={15} /> Importer un fichier de notes
+                      <Upload size={15} /> {t('importNoteFile')}
                     </button>
                   </div>
 
@@ -892,24 +893,24 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                       }}
                     >
                       <div className="form-group">
-                        <label htmlFor="note-title">Titre de la note *</label>
+                        <label htmlFor="note-title">{t('noteTitleLabel')}</label>
                         <input
                           id="note-title"
                           className="form-control"
                           type="text"
-                          placeholder="Ex. Résumé du cours, exercices corrigés..."
+                          placeholder={t('noteTitlePlaceholder')}
                           value={noteTitle}
                           onChange={(e) => setNoteTitle(e.target.value)}
                           required
                         />
                       </div>
                       <div className="form-group">
-                        <label htmlFor="note-content">Contenu (texte / Markdown)</label>
+                        <label htmlFor="note-content">{t('noteContentLabel')}</label>
                         <textarea
                           id="note-content"
                           className="form-control mono"
                           style={{ minHeight: 150, fontSize: '0.86rem' }}
-                          placeholder="# Points clés&#10;- Formule importante...&#10;- À revoir pour la prochaine séance..."
+                          placeholder="# ..."
                           value={noteContent}
                           onChange={(e) => setNoteContent(e.target.value)}
                         />
@@ -929,7 +930,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                             checked={notePrivate}
                             onChange={(e) => setNotePrivate(e.target.checked)}
                           />
-                          <span>Note privée (moi &amp; Super-Admin uniquement)</span>
+                          <span>{t('notePrivateCheckbox')}</span>
                         </label>
                         <div style={{ display: 'flex', gap: '0.5rem' }}>
                           <button
@@ -940,10 +941,10 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                               setEditingNote(null);
                             }}
                           >
-                            Annuler
+                            {t('cancel')}
                           </button>
                           <button type="submit" className="btn btn-primary btn-sm" disabled={savingNote}>
-                            {savingNote ? 'Enregistrement...' : editingNote ? 'Mettre à jour' : 'Publier la note'}
+                            {savingNote ? t('saving') : editingNote ? t('update') : t('publishNote')}
                           </button>
                         </div>
                       </div>
@@ -953,9 +954,7 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                   {notes.length === 0 ? (
                     <div className="empty-state" style={{ padding: '2rem 1rem' }}>
                       <StickyNote size={30} />
-                      <p style={{ fontSize: '0.88rem' }}>
-                        Aucune note partagée pour cette séance. Rédigez une note ou importez un fichier !
-                      </p>
+                      <p style={{ fontSize: '0.88rem' }}>{t('noNotes')}</p>
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -973,14 +972,16 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                     <span>{n.title}</span>
                                     {n.is_private && (
                                       <span className="tag tag-private" style={{ padding: '0.08rem 0.45rem', fontSize: '0.68rem' }}>
-                                        <Lock size={10} /> Privée
+                                        <Lock size={10} /> {t('privateLabelFem')}
                                       </span>
                                     )}
                                   </h3>
                                   <div className="resource-meta">
-                                    <span>Par {n.author_name}</span>
+                                    <span>
+                                      {t('by')} {n.author_name}
+                                    </span>
                                     <span>•</span>
-                                    <span>{formatDateFr(n.updated_at)}</span>
+                                    <span>{formatDateFr(n.updated_at, locale)}</span>
                                     {n.has_file && n.original_filename && (
                                       <>
                                         <span>•</span>
@@ -999,14 +1000,14 @@ export function CourseDetail({ courseId, currentUser, maxUploadMb, onBack, onDel
                                   href={noteDownloadUrl(n.id)}
                                   download={n.original_filename ?? `${n.title}.md`}
                                 >
-                                  <Download size={14} /> Télécharger
+                                  <Download size={14} /> {t('download')}
                                 </a>
                                 {canManage && (
                                   <button
                                     type="button"
                                     className={`btn btn-sm ${n.is_private ? 'btn-danger' : 'btn-secondary'}`}
                                     onClick={() => handleToggleNotePrivacy(n)}
-                                    title={n.is_private ? 'Rendre publique' : 'Rendre privée'}
+                                    title={n.is_private ? t('makePublicFem') : t('makePrivateFem')}
                                   >
                                     {n.is_private ? <Lock size={14} /> : <Globe size={14} />}
                                   </button>

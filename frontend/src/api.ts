@@ -316,22 +316,22 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
-export function formatDateFr(isoDate: string | null | undefined): string {
+export function formatDateFr(isoDate: string | null | undefined, locale = 'fr-FR'): string {
   if (!isoDate) return '—';
   const d = new Date(isoDate.length === 10 ? `${isoDate}T12:00:00` : isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleDateString('fr-FR', {
+  return d.toLocaleDateString(locale, {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   });
 }
 
-export function formatDateTimeFr(isoDate: string | null | undefined): string {
+export function formatDateTimeFr(isoDate: string | null | undefined, locale = 'fr-FR'): string {
   if (!isoDate) return '—';
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleString('fr-FR', {
+  return d.toLocaleString(locale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',

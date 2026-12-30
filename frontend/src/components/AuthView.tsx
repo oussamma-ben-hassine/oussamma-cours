@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { GraduationCap } from 'lucide-react';
 import { api, setToken } from '../api';
+import { LanguageSelect, useI18n } from '../i18n';
 import type { User } from '../types';
 
 interface Props {
@@ -11,7 +12,14 @@ interface Props {
   onAuth: (user: User) => void;
 }
 
-export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoError, onAuth }: Props) {
+export function AuthView({
+  allowRegistration,
+  localAuthEnabled,
+  ssoEnabled,
+  ssoError,
+  onAuth,
+}: Props) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -31,7 +39,7 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
       setToken(res.token);
       onAuth(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur d’authentification.');
+      setError(err instanceof Error ? err.message : t('authError'));
     } finally {
       setLoading(false);
     }
@@ -40,14 +48,18 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
   return (
     <div className="auth-page">
       <div className="auth-card">
+        <div className="auth-lang-bar">
+          <LanguageSelect />
+        </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
           <div className="brand-mark" style={{ width: 44, height: 44 }}>
             <GraduationCap size={24} />
           </div>
           <div>
-            <h1 style={{ fontSize: '1.35rem' }}>Oussama Cours</h1>
+            <h1 style={{ fontSize: '1.35rem' }}>{t('appName')}</h1>
             <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-              Vidéos, documents, séances par date et notes partagées
+              {t('authTagline')}
             </p>
           </div>
         </div>
@@ -59,7 +71,7 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
               className="btn btn-primary"
               style={{ width: '100%', padding: '0.72rem', fontSize: '0.92rem' }}
             >
-              Continuer avec oussamma.tn (SSO)
+              {t('ssoButton')}
             </a>
             {localAuthEnabled && (
               <div
@@ -73,14 +85,18 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
                 }}
               >
                 <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
-                <span>ou compte local</span>
+                <span>{t('orLocal')}</span>
                 <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
               </div>
             )}
           </div>
         )}
 
-        {error && <div className="alert-error" style={{ marginTop: '1rem' }}>{error}</div>}
+        {error && (
+          <div className="alert-error" style={{ marginTop: '1rem' }}>
+            {error}
+          </div>
+        )}
 
         {!localAuthEnabled ? (
           <p
@@ -91,7 +107,7 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
               textAlign: 'center',
             }}
           >
-            La connexion sans SSO a été désactivée par le Super-Admin.
+            {t('localDisabledNote')}
           </p>
         ) : (
           <>
@@ -105,7 +121,7 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
                     setError('');
                   }}
                 >
-                  Connexion
+                  {t('loginTab')}
                 </button>
                 <button
                   type="button"
@@ -115,82 +131,81 @@ export function AuthView({ allowRegistration, localAuthEnabled, ssoEnabled, ssoE
                     setError('');
                   }}
                 >
-                  Créer un compte
+                  {t('registerTab')}
                 </button>
               </div>
             )}
 
             <form onSubmit={handleSubmit} style={{ marginTop: allowRegistration ? 0 : '1.4rem' }}>
-          {mode === 'register' && (
-            <div className="form-group">
-              <label htmlFor="auth-name">Nom complet</label>
-              <input
-                id="auth-name"
-                className="form-control"
-                type="text"
-                placeholder="Ex. Oussama Ben Hassine"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                required
-              />
-            </div>
-          )}
+              {mode === 'register' && (
+                <div className="form-group">
+                  <label htmlFor="auth-name">{t('fullName')}</label>
+                  <input
+                    id="auth-name"
+                    className="form-control"
+                    type="text"
+                    placeholder={t('fullNamePlaceholder')}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
 
-          <div className="form-group">
-            <label htmlFor="auth-email">Adresse e-mail</label>
-            <input
-              id="auth-email"
-              className="form-control"
-              type="email"
-              placeholder="vous@exemple.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
+              <div className="form-group">
+                <label htmlFor="auth-email">{t('email')}</label>
+                <input
+                  id="auth-email"
+                  className="form-control"
+                  type="email"
+                  placeholder={t('emailPlaceholder')}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
 
-          <div className="form-group">
-            <label htmlFor="auth-password">Mot de passe</label>
-            <input
-              id="auth-password"
-              className="form-control"
-              type="password"
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={mode === 'register' ? 6 : 1}
-            />
-          </div>
+              <div className="form-group">
+                <label htmlFor="auth-password">{t('password')}</label>
+                <input
+                  id="auth-password"
+                  className="form-control"
+                  type="password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={mode === 'register' ? 6 : 1}
+                />
+              </div>
 
-          <button
-            id="auth-submit"
-            type="submit"
-            className="btn btn-primary"
-            style={{ width: '100%', padding: '0.7rem' }}
-            disabled={loading}
-          >
-            {loading
-              ? 'Patientez...'
-              : mode === 'login'
-                ? 'Se connecter'
-                : 'Créer mon compte'}
-          </button>
-        </form>
+              <button
+                id="auth-submit"
+                type="submit"
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '0.7rem' }}
+                disabled={loading}
+              >
+                {loading
+                  ? t('pleaseWait')
+                  : mode === 'login'
+                    ? t('signIn')
+                    : t('createAccount')}
+              </button>
+            </form>
 
-        {mode === 'register' && (
-          <p
-            style={{
-              fontSize: '0.77rem',
-              color: 'var(--text-muted)',
-              marginTop: '0.9rem',
-              textAlign: 'center',
-            }}
-          >
-            Le premier compte créé sur cette instance reçoit automatiquement le rôle
-            de Super-Admin.
-          </p>
-        )}
+            {mode === 'register' && (
+              <p
+                style={{
+                  fontSize: '0.77rem',
+                  color: 'var(--text-muted)',
+                  marginTop: '0.9rem',
+                  textAlign: 'center',
+                }}
+              >
+                {t('firstUserHint')}
+              </p>
+            )}
           </>
         )}
       </div>

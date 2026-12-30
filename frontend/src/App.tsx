@@ -17,6 +17,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AuthView } from './components/AuthView';
 import { CourseDetail } from './components/CourseDetail';
 import { CourseModal } from './components/CourseModal';
+import { LanguageSelect, useI18n } from './i18n';
 import type { CourseSummary, User } from './types';
 
 const THEMES = [
@@ -29,6 +30,7 @@ const THEMES = [
 ];
 
 export default function App() {
+  const { t, locale } = useI18n();
   const [theme, setTheme] = useState<string>(
     () => localStorage.getItem('oussamma_cours_theme') || 'obsidian-brass',
   );
@@ -67,7 +69,7 @@ export default function App() {
         const nextQs = params.toString();
         window.history.replaceState({}, '', `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}`);
       } else if (ssoErr) {
-        setSsoError(`Erreur SSO (${ssoErr}).`);
+        setSsoError(`SSO (${ssoErr})`);
         params.delete('sso_error');
         const nextQs = params.toString();
         window.history.replaceState({}, '', `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}`);
@@ -135,7 +137,7 @@ export default function App() {
   }
 
   if (bootLoading) {
-    return <div className="auth-page">Chargement d&apos;Oussama Cours...</div>;
+    return <div className="auth-page">{t('loadingApp')}</div>;
   }
 
   if (!user) {
@@ -144,7 +146,7 @@ export default function App() {
         allowRegistration={allowRegistration}
         localAuthEnabled={localAuthEnabled}
         ssoEnabled={ssoEnabled}
-        ssoError={ssoError}
+        ssoError={ssoError ? `${t('ssoErrorPrefix')} : ${ssoError}` : ''}
         onAuth={(u) => {
           setSsoError('');
           setUser(u);
@@ -159,10 +161,10 @@ export default function App() {
   const canCreateCourse = user.role === 'admin' || isSuperAdmin;
   const roleLabel =
     user.role === 'super-admin'
-      ? 'Super-Admin'
+      ? t('roleSuperAdmin')
       : user.role === 'admin'
-        ? 'Admin'
-        : 'Membre';
+        ? t('roleAdmin')
+        : t('roleMember');
 
   return (
     <div>
@@ -181,8 +183,8 @@ export default function App() {
               <GraduationCap size={20} />
             </div>
             <div>
-              <span className="brand-title">Oussama Cours</span>
-              <span className="brand-sub">Espace de formation collaboratif</span>
+              <span className="brand-title">{t('appName')}</span>
+              <span className="brand-sub">{t('brandSub')}</span>
             </div>
           </button>
 
@@ -193,24 +195,26 @@ export default function App() {
                 className={`btn btn-sm ${view === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
                 onClick={() => setView(view === 'admin' ? 'catalog' : 'admin')}
               >
-                <Shield size={15} /> Administration
+                <Shield size={15} /> {t('adminBtn')}
               </button>
             )}
+
+            <LanguageSelect />
 
             <select
               className="theme-select"
               value={theme}
               onChange={(e) => handleThemeChange(e.target.value)}
-              aria-label="Choisir le thème"
+              aria-label={t('chooseTheme')}
             >
-              {THEMES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
+              {THEMES.map((th) => (
+                <option key={th.id} value={th.id}>
+                  {th.label}
                 </option>
               ))}
             </select>
 
-            <div className="user-pill" title={`Rôle : ${roleLabel}`}>
+            <div className="user-pill" title={`${t('colRole')} : ${roleLabel}`}>
               <span className="user-avatar">
                 {user.display_name.slice(0, 1).toUpperCase()}
               </span>
@@ -227,8 +231,8 @@ export default function App() {
               type="button"
               className="btn btn-ghost btn-icon"
               onClick={handleLogout}
-              title="Se déconnecter"
-              aria-label="Se déconnecter"
+              title={t('logout')}
+              aria-label={t('logout')}
             >
               <LogOut size={18} />
             </button>
@@ -266,11 +270,8 @@ export default function App() {
           <>
             <div className="page-header">
               <div>
-                <h1>Catalogue des cours</h1>
-                <p>
-                  Consultez les cours partagés, parcourez les séances par date, regardez les
-                  vidéos en streaming et téléchargez les documents et notes.
-                </p>
+                <h1>{t('catalogTitle')}</h1>
+                <p>{t('catalogDesc')}</p>
               </div>
               {canCreateCourse && (
                 <button
@@ -278,7 +279,7 @@ export default function App() {
                   className="btn btn-primary"
                   onClick={() => setShowCreateCourse(true)}
                 >
-                  <Plus size={18} /> Nouveau cours
+                  <Plus size={18} /> {t('newCourse')}
                 </button>
               )}
             </div>
@@ -289,7 +290,7 @@ export default function App() {
                 <input
                   id="search-courses"
                   type="text"
-                  placeholder="Rechercher un cours, une matière ou un auteur..."
+                  placeholder={t('searchCoursesPlaceholder')}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -303,24 +304,24 @@ export default function App() {
                     className={`pill-btn ${selectedCategory === cat ? 'active' : ''}`}
                     onClick={() => setSelectedCategory(cat)}
                   >
-                    {cat}
+                    {cat === 'Toutes' ? t('allCategories') : cat}
                   </button>
                 ))}
               </div>
             </div>
 
             {loadingCourses && courses.length === 0 ? (
-              <div className="empty-state">Chargement des cours...</div>
+              <div className="empty-state">{t('loadingCourses')}</div>
             ) : courses.length === 0 ? (
               <div className="panel empty-state">
                 <BookOpen size={38} />
-                <h3>Aucun cours trouvé</h3>
+                <h3>{t('noCoursesFound')}</h3>
                 <p style={{ maxWidth: 420, fontSize: '0.9rem' }}>
                   {search || selectedCategory !== 'Toutes'
-                    ? 'Essayez de modifier votre recherche ou le filtre de catégorie.'
+                    ? t('noCoursesSearchHint')
                     : canCreateCourse
-                      ? 'Commencez par créer votre premier cours pour y ajouter des séances, vidéos, documents et notes.'
-                      : 'Aucun cours public n’est encore disponible. Revenez bientôt !'}
+                      ? t('noCoursesAdminHint')
+                      : t('noCoursesMemberHint')}
                 </p>
                 {canCreateCourse && (
                   <button
@@ -328,7 +329,7 @@ export default function App() {
                     className="btn btn-primary"
                     onClick={() => setShowCreateCourse(true)}
                   >
-                    <Plus size={16} /> Créer un cours
+                    <Plus size={16} /> {t('createCourseBtn')}
                   </button>
                 )}
               </div>
@@ -351,7 +352,7 @@ export default function App() {
                       <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
                         {c.is_private && (
                           <span className="badge-glass" style={{ background: 'rgba(220,38,38,0.82)' }}>
-                            <Lock size={11} /> Privé
+                            <Lock size={11} /> {t('privateLabel')}
                           </span>
                         )}
                         <span className="badge-glass">{c.level}</span>
@@ -361,12 +362,13 @@ export default function App() {
                     <div className="course-body">
                       <h3>{c.title}</h3>
                       <p className="course-desc">
-                        {c.description || 'Aucune description renseignée.'}
+                        {c.description || t('noDescription')}
                       </p>
 
                       <div className="course-stats">
                         <span className="stat-item">
-                          <Calendar size={13} /> {c.session_count} séance{c.session_count > 1 ? 's' : ''}
+                          <Calendar size={13} /> {c.session_count}{' '}
+                          {c.session_count > 1 ? t('sessionPlural') : t('sessionSingular')}
                         </span>
                         <span className="stat-item">
                           <Film size={13} /> {c.video_count}
@@ -380,9 +382,11 @@ export default function App() {
                       </div>
 
                       <div className="course-footer">
-                        <span>Par {c.author_name}</span>
+                        <span>
+                          {t('by')} {c.author_name}
+                        </span>
                         {c.latest_session_date && (
-                          <span className="mono">{formatDateFr(c.latest_session_date)}</span>
+                          <span className="mono">{formatDateFr(c.latest_session_date, locale)}</span>
                         )}
                       </div>
                     </div>

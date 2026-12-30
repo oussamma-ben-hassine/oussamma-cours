@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { adminGdriveStartUrl, api, formatDateFr, formatDateTimeFr } from '../api';
+import { useI18n, type TranslationKey } from '../i18n';
 import type {
   ActivityLogItem,
   AdminSettings,
@@ -26,29 +27,29 @@ import type {
   User,
 } from '../types';
 
-const ACTION_LABELS: Record<string, { label: string; cls: string }> = {
-  login: { label: 'Connexion', cls: 'tag-info' },
-  login_sso: { label: 'Connexion SSO', cls: 'tag-info' },
-  register: { label: 'Inscription', cls: 'tag-success' },
-  view_course: { label: 'Vu cours', cls: 'tag-neutral' },
-  view_session: { label: 'Vu séance', cls: 'tag-neutral' },
-  view_material: { label: 'Visionnage', cls: 'tag-info' },
-  download_material: { label: 'Téléchargement', cls: 'tag-success' },
-  download_note: { label: 'Téléch. note', cls: 'tag-success' },
-  upload_material: { label: 'Upload fichier', cls: '' },
-  upload_note: { label: 'Upload note', cls: '' },
-  create_note: { label: 'Nouvelle note', cls: '' },
-  create_course: { label: 'Création cours', cls: 'tag-success' },
-  update_course: { label: 'Modif. cours', cls: 'tag-neutral' },
-  delete_course: { label: 'Suppr. cours', cls: 'tag-private' },
-  create_session: { label: 'Ajout séance', cls: '' },
-  delete_session: { label: 'Suppr. séance', cls: 'tag-private' },
-  delete_material: { label: 'Suppr. fichier', cls: 'tag-private' },
-  delete_note: { label: 'Suppr. note', cls: 'tag-private' },
-  toggle_privacy: { label: 'Visibilité', cls: 'tag-neutral' },
-  update_user_role: { label: 'Changement rôle', cls: 'tag-info' },
-  delete_user: { label: 'Suppr. compte', cls: 'tag-private' },
-  update_settings: { label: 'Paramètres', cls: 'tag-info' },
+const ACTION_META: Record<string, { key: TranslationKey; cls: string }> = {
+  login: { key: 'act_login', cls: 'tag-info' },
+  login_sso: { key: 'act_login_sso', cls: 'tag-info' },
+  register: { key: 'act_register', cls: 'tag-success' },
+  view_course: { key: 'act_view_course', cls: 'tag-neutral' },
+  view_session: { key: 'act_view_session', cls: 'tag-neutral' },
+  view_material: { key: 'act_view_material', cls: 'tag-info' },
+  download_material: { key: 'act_download_material', cls: 'tag-success' },
+  download_note: { key: 'act_download_note', cls: 'tag-success' },
+  upload_material: { key: 'act_upload_material', cls: '' },
+  upload_note: { key: 'act_upload_note', cls: '' },
+  create_note: { key: 'act_create_note', cls: '' },
+  create_course: { key: 'act_create_course', cls: 'tag-success' },
+  update_course: { key: 'act_update_course', cls: 'tag-neutral' },
+  delete_course: { key: 'act_delete_course', cls: 'tag-private' },
+  create_session: { key: 'act_create_session', cls: '' },
+  delete_session: { key: 'act_delete_session', cls: 'tag-private' },
+  delete_material: { key: 'act_delete_material', cls: 'tag-private' },
+  delete_note: { key: 'act_delete_note', cls: 'tag-private' },
+  toggle_privacy: { key: 'act_toggle_privacy', cls: 'tag-neutral' },
+  update_user_role: { key: 'act_update_user_role', cls: 'tag-info' },
+  delete_user: { key: 'act_delete_user', cls: 'tag-private' },
+  update_settings: { key: 'act_update_settings', cls: 'tag-info' },
 };
 
 interface Props {
@@ -58,6 +59,7 @@ interface Props {
 }
 
 export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
+  const { t, locale } = useI18n();
   const [tab, setTab] = useState<'logs' | 'users' | 'courses' | 'settings'>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('admin_tab') === 'settings' ? 'settings' : 'logs';
@@ -66,18 +68,13 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Logs
   const [logs, setLogs] = useState<ActivityLogItem[]>([]);
   const [actionFilter, setActionFilter] = useState('all');
   const [logSearch, setLogSearch] = useState('');
 
-  // Users
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
-
-  // Courses
   const [courses, setCourses] = useState<CourseSummary[]>([]);
 
-  // Settings (Auth & Google Drive)
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [storageMode, setStorageMode] = useState<'local' | 'gdrive'>('local');
   const [gdClientId, setGdClientId] = useState('');
@@ -92,11 +89,11 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       const res = await api.adminLogs(actionFilter, logSearch, 300);
       setLogs(res.logs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur chargement du journal.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setLoading(false);
     }
-  }, [actionFilter, logSearch]);
+  }, [actionFilter, logSearch, t]);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -105,11 +102,11 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       const res = await api.adminUsers();
       setUsers(res.users);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur chargement des utilisateurs.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadCourses = useCallback(async () => {
     setLoading(true);
@@ -118,11 +115,11 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       const res = await api.adminCourses();
       setCourses(res.courses);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur chargement des cours.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -135,30 +132,30 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       setGdFolderId(res.storage.gdrive.folder_id || '');
       setGdClientSecret('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur chargement des paramètres.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const gd = params.get('gdrive');
     const gdErr = params.get('gdrive_error');
     if (gd === 'connected') {
-      setNotice('Google Drive connecté et activé avec succès !');
+      setNotice(t('gdriveConnectedNotice'));
       params.delete('gdrive');
       params.delete('admin_tab');
       const next = params.toString();
       window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
     } else if (gdErr) {
-      setError(`Erreur connexion Google Drive : ${gdErr}`);
+      setError(`${t('gdriveErrorPrefix')} ${gdErr}`);
       params.delete('gdrive_error');
       params.delete('admin_tab');
       const next = params.toString();
       window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (tab === 'logs') loadLogs();
@@ -172,17 +169,17 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       await api.adminUpdateUserRole(u.id, role);
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de changer le rôle.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     }
   }
 
   async function handleDeleteUser(u: AdminUserSummary) {
-    if (!window.confirm(`Supprimer le compte de ${u.display_name} (${u.email}) ?`)) return;
+    if (!window.confirm(t('confirmDeleteUser', { name: u.display_name, email: u.email }))) return;
     try {
       await api.adminDeleteUser(u.id);
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
@@ -191,17 +188,17 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
       await api.toggleCoursePrivacy(c.id, !c.is_private);
       await loadCourses();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Modification impossible.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     }
   }
 
   async function handleDeleteCourse(c: CourseSummary) {
-    if (!window.confirm(`Supprimer définitivement le cours « ${c.title} » ?`)) return;
+    if (!window.confirm(t('confirmDeleteCourse', { title: c.title }))) return;
     try {
       await api.deleteCourse(c.id);
       await loadCourses();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Suppression impossible.');
+      setError(err instanceof Error ? err.message : t('deleteFailed'));
     }
   }
 
@@ -211,14 +208,10 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
     setSavingSettings(true);
     try {
       await api.adminUpdateAuthSettings(nextEnabled);
-      setNotice(
-        nextEnabled
-          ? 'Authentification locale (sans SSO) activée.'
-          : 'Authentification locale désactivée : seul le SSO oussamma.tn est autorisé.',
-      );
+      setNotice(nextEnabled ? t('localAuthEnabledNotice') : t('localAuthDisabledNotice'));
       await loadSettings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de modifier ce paramètre.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     } finally {
       setSavingSettings(false);
     }
@@ -236,10 +229,10 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
         client_secret: gdClientSecret || undefined,
         folder_id: gdFolderId,
       });
-      setNotice('Paramètres de stockage enregistrés.');
+      setNotice(t('storageSavedNotice'));
       await loadSettings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur enregistrement du stockage.');
+      setError(err instanceof Error ? err.message : t('saveError'));
     } finally {
       setSavingSettings(false);
     }
@@ -251,26 +244,26 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
     setSavingSettings(true);
     try {
       const res = await api.adminGdriveTest();
-      setNotice(`Connexion Google Drive OK (${res.connected_email || 'compte vérifié'}, dossier ${res.folder_id}).`);
+      setNotice(`${t('gdriveTestOk')} (${res.connected_email || 'OK'}, ${res.folder_id}).`);
       await loadSettings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Test Google Drive échoué.');
+      setError(err instanceof Error ? err.message : t('gdriveTestFail'));
     } finally {
       setSavingSettings(false);
     }
   }
 
   async function handleDisconnectGdrive() {
-    if (!window.confirm('Déconnecter Google Drive et revenir au stockage local VPS ?')) return;
+    if (!window.confirm(t('confirmDisconnectGdrive'))) return;
     setError('');
     setNotice('');
     setSavingSettings(true);
     try {
       await api.adminGdriveDisconnect();
-      setNotice('Google Drive déconnecté. Les nouveaux uploads iront sur le VPS.');
+      setNotice(t('gdriveDisconnectedNotice'));
       await loadSettings();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur déconnexion Google Drive.');
+      setError(err instanceof Error ? err.message : t('updateFailed'));
     } finally {
       setSavingSettings(false);
     }
@@ -284,19 +277,16 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
         onClick={onBack}
         style={{ marginBottom: '0.85rem' }}
       >
-        <ArrowLeft size={16} /> Retour au catalogue
+        <ArrowLeft size={16} /> {t('backToCatalog')}
       </button>
 
       <div className="page-header" style={{ marginBottom: '1.25rem' }}>
         <div>
           <h1 style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
             <Shield size={26} style={{ color: 'var(--accent)' }} />
-            Administration Super-Admin
+            {t('adminTitle')}
           </h1>
-          <p>
-            Journal d&apos;activité, gestion des utilisateurs, contrôle des cours, authentification
-            sans SSO et stockage Google Drive.
-          </p>
+          <p>{t('adminDesc')}</p>
         </div>
         <button
           type="button"
@@ -312,7 +302,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
           }
           disabled={loading}
         >
-          <RefreshCw size={15} /> Actualiser
+          <RefreshCw size={15} /> {t('refresh')}
         </button>
       </div>
 
@@ -326,28 +316,28 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
             className={`tab-btn ${tab === 'logs' ? 'active' : ''}`}
             onClick={() => setTab('logs')}
           >
-            <Activity size={16} /> Journal ({logs.length})
+            <Activity size={16} /> {t('adminTabLogs')} ({logs.length})
           </button>
           <button
             type="button"
             className={`tab-btn ${tab === 'users' ? 'active' : ''}`}
             onClick={() => setTab('users')}
           >
-            <Users size={16} /> Utilisateurs ({users.length})
+            <Users size={16} /> {t('adminTabUsers')} ({users.length})
           </button>
           <button
             type="button"
             className={`tab-btn ${tab === 'courses' ? 'active' : ''}`}
             onClick={() => setTab('courses')}
           >
-            <BookOpen size={16} /> Cours ({courses.length})
+            <BookOpen size={16} /> {t('adminTabCourses')} ({courses.length})
           </button>
           <button
             type="button"
             className={`tab-btn ${tab === 'settings' ? 'active' : ''}`}
             onClick={() => setTab('settings')}
           >
-            <Settings size={16} /> Paramètres &amp; Drive
+            <Settings size={16} /> {t('adminTabSettings')}
           </button>
         </div>
 
@@ -359,7 +349,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                 <Search size={16} />
                 <input
                   type="text"
-                  placeholder="Filtrer par nom, e-mail, fichier, cours..."
+                  placeholder={t('filterLogsPlaceholder')}
                   value={logSearch}
                   onChange={(e) => setLogSearch(e.target.value)}
                 />
@@ -369,24 +359,24 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                 className="theme-select"
                 value={actionFilter}
                 onChange={(e) => setActionFilter(e.target.value)}
-                aria-label="Filtrer par type d'action"
+                aria-label={t('allActions')}
               >
-                <option value="all">Toutes les actions</option>
-                <option value="login_sso">Connexion SSO</option>
-                <option value="login">Connexion locale</option>
-                <option value="register">Inscription</option>
-                <option value="view_course">Consultation cours</option>
-                <option value="view_session">Consultation séance</option>
-                <option value="view_material">Visionnage vidéo/doc</option>
-                <option value="download_material">Téléchargement fichier</option>
-                <option value="download_note">Téléchargement note</option>
-                <option value="upload_material">Upload vidéo/doc</option>
-                <option value="upload_note">Upload note</option>
-                <option value="create_note">Création note</option>
-                <option value="create_course">Création cours</option>
-                <option value="toggle_privacy">Changement visibilité</option>
-                <option value="update_user_role">Changement rôle</option>
-                <option value="update_settings">Paramètres</option>
+                <option value="all">{t('allActions')}</option>
+                <option value="login_sso">{t('act_login_sso')}</option>
+                <option value="login">{t('act_login')}</option>
+                <option value="register">{t('act_register')}</option>
+                <option value="view_course">{t('act_view_course')}</option>
+                <option value="view_session">{t('act_view_session')}</option>
+                <option value="view_material">{t('act_view_material')}</option>
+                <option value="download_material">{t('act_download_material')}</option>
+                <option value="download_note">{t('act_download_note')}</option>
+                <option value="upload_material">{t('act_upload_material')}</option>
+                <option value="upload_note">{t('act_upload_note')}</option>
+                <option value="create_note">{t('act_create_note')}</option>
+                <option value="create_course">{t('act_create_course')}</option>
+                <option value="toggle_privacy">{t('act_toggle_privacy')}</option>
+                <option value="update_user_role">{t('act_update_user_role')}</option>
+                <option value="update_settings">{t('act_update_settings')}</option>
               </select>
             </div>
 
@@ -394,31 +384,30 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th>Date &amp; heure</th>
-                    <th>Utilisateur</th>
-                    <th>Action</th>
-                    <th>Cible</th>
-                    <th>Détails</th>
-                    <th>IP</th>
+                    <th>{t('colDateTime')}</th>
+                    <th>{t('colUser')}</th>
+                    <th>{t('colAction')}</th>
+                    <th>{t('colTarget')}</th>
+                    <th>{t('colDetails')}</th>
+                    <th>{t('colIp')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {logs.length === 0 ? (
                     <tr>
                       <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
-                        {loading ? 'Chargement...' : 'Aucune activité enregistrée.'}
+                        {loading ? t('loading') : t('noLogs')}
                       </td>
                     </tr>
                   ) : (
                     logs.map((l) => {
-                      const meta = ACTION_LABELS[l.action] ?? {
-                        label: l.action,
-                        cls: 'tag-neutral',
-                      };
+                      const meta = ACTION_META[l.action];
+                      const label = meta ? t(meta.key) : l.action;
+                      const cls = meta ? meta.cls : 'tag-neutral';
                       return (
                         <tr key={l.id}>
                           <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: '0.78rem' }}>
-                            {formatDateTimeFr(l.created_at)}
+                            {formatDateTimeFr(l.created_at, locale)}
                           </td>
                           <td>
                             <div style={{ fontWeight: 600 }}>{l.user_name}</div>
@@ -427,8 +416,8 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                             </div>
                           </td>
                           <td>
-                            <span className={`tag ${meta.cls}`} style={{ whiteSpace: 'nowrap' }}>
-                              {meta.label}
+                            <span className={`tag ${cls}`} style={{ whiteSpace: 'nowrap' }}>
+                              {label}
                             </span>
                           </td>
                           <td style={{ fontWeight: 500 }}>{l.target_title || '—'}</td>
@@ -454,13 +443,13 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Utilisateur</th>
-                  <th>Rôle</th>
-                  <th>Cours</th>
-                  <th>Uploads</th>
-                  <th>Notes</th>
-                  <th>Dernière connexion</th>
-                  <th>Actions</th>
+                  <th>{t('colUser')}</th>
+                  <th>{t('colRole')}</th>
+                  <th>{t('colCourses')}</th>
+                  <th>{t('colUploads')}</th>
+                  <th>{t('colNotes')}</th>
+                  <th>{t('colLastLogin')}</th>
+                  <th>{t('colActions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -477,18 +466,18 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                         className="theme-select"
                         value={u.role}
                         onChange={(e) => handleRoleChange(u, e.target.value)}
-                        aria-label={`Rôle de ${u.display_name}`}
+                        aria-label={u.display_name}
                       >
-                        <option value="member">Membre</option>
-                        <option value="admin">Admin</option>
-                        <option value="super-admin">Super-Admin</option>
+                        <option value="member">{t('roleMember')}</option>
+                        <option value="admin">{t('roleAdmin')}</option>
+                        <option value="super-admin">{t('roleSuperAdmin')}</option>
                       </select>
                     </td>
                     <td className="mono">{u.course_count}</td>
                     <td className="mono">{u.material_count}</td>
                     <td className="mono">{u.note_count}</td>
                     <td className="mono" style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
-                      {u.last_login_at ? formatDateTimeFr(u.last_login_at) : '—'}
+                      {u.last_login_at ? formatDateTimeFr(u.last_login_at, locale) : '—'}
                     </td>
                     <td>
                       {u.id !== currentUser.id && (
@@ -496,7 +485,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                           type="button"
                           className="btn btn-danger btn-sm"
                           onClick={() => handleDeleteUser(u)}
-                          title="Supprimer ce compte"
+                          title={t('delete')}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -515,13 +504,13 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Cours</th>
-                  <th>Auteur</th>
-                  <th>Visibilité</th>
-                  <th>Séances</th>
-                  <th>Vidéos / Docs</th>
-                  <th>Notes</th>
-                  <th>Actions</th>
+                  <th>{t('colCourses')}</th>
+                  <th>{t('colAuthor')}</th>
+                  <th>{t('colVisibility')}</th>
+                  <th>{t('colSessions')}</th>
+                  <th>{t('colVideosDocs')}</th>
+                  <th>{t('colNotes')}</th>
+                  <th>{t('colActions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -530,7 +519,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                     <td>
                       <div style={{ fontWeight: 600 }}>{c.title}</div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {c.category} • {formatDateFr(c.updated_at)}
+                        {c.category} • {formatDateFr(c.updated_at, locale)}
                       </div>
                     </td>
                     <td>{c.author_name}</td>
@@ -542,11 +531,11 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                       >
                         {c.is_private ? (
                           <>
-                            <Lock size={13} /> Privé
+                            <Lock size={13} /> {t('privateLabel')}
                           </>
                         ) : (
                           <>
-                            <Globe size={13} /> Public
+                            <Globe size={13} /> {t('publicLabel')}
                           </>
                         )}
                       </button>
@@ -562,7 +551,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => onOpenCourse(c.id)}
-                          title="Ouvrir"
+                          title={t('open')}
                         >
                           <ExternalLink size={14} />
                         </button>
@@ -570,7 +559,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                           type="button"
                           className="btn btn-danger btn-sm"
                           onClick={() => handleDeleteCourse(c)}
-                          title="Supprimer"
+                          title={t('delete')}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -591,11 +580,10 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
               <div className="note-header">
                 <div>
                   <h3 style={{ fontSize: '1.05rem', marginBottom: '0.25rem' }}>
-                    Authentification sans SSO (compte local)
+                    {t('localAuthTitle')}
                   </h3>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                    Activez ou désactivez la connexion/inscription par e-mail et mot de passe.
-                    Quand elle est désactivée, seul le SSO <strong>oussamma.tn</strong> est autorisé.
+                    {t('localAuthDesc')}
                   </p>
                 </div>
                 <button
@@ -605,16 +593,18 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                   onClick={() => handleToggleLocalAuth(!settings.auth.local_auth_enabled)}
                 >
                   {settings.auth.local_auth_enabled
-                    ? 'Désactiver sans SSO'
-                    : 'Activer sans SSO'}
+                    ? t('disableLocalAuth')
+                    : t('enableLocalAuth')}
                 </button>
               </div>
               <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <span className={`tag ${settings.auth.local_auth_enabled ? 'tag-success' : 'tag-private'}`}>
-                  Connexion locale : {settings.auth.local_auth_enabled ? 'Activée' : 'Désactivée'}
+                  {t('localAuthStatus')}{' '}
+                  {settings.auth.local_auth_enabled ? t('enabled') : t('disabled')}
                 </span>
                 <span className={`tag ${settings.auth.sso_enabled ? 'tag-info' : 'tag-neutral'}`}>
-                  SSO oussamma.tn : {settings.auth.sso_enabled ? 'Configuré' : 'Non configuré'}
+                  {t('ssoStatus')}{' '}
+                  {settings.auth.sso_enabled ? t('configured') : t('notConfigured')}
                 </span>
               </div>
             </div>
@@ -624,16 +614,15 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
               <div className="note-header">
                 <div>
                   <h3 style={{ fontSize: '1.05rem', marginBottom: '0.25rem' }}>
-                    Stockage des vidéos &amp; documents
+                    {t('storageTitle')}
                   </h3>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                    Choisissez où sont envoyés les nouveaux fichiers uploadés. Les anciens fichiers
-                    restent toujours accessibles même si vous changez de mode.
+                    {t('storageDesc')}
                   </p>
                 </div>
                 {settings.storage.gdrive.connected && (
                   <span className="tag tag-success">
-                    <CheckCircle2 size={13} /> Drive connecté
+                    <CheckCircle2 size={13} /> {t('driveConnectedBadge')}
                   </span>
                 )}
               </div>
@@ -644,23 +633,24 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                   className={`btn btn-sm ${storageMode === 'local' ? 'btn-primary' : 'btn-secondary'}`}
                   onClick={() => setStorageMode('local')}
                 >
-                  <HardDrive size={15} /> Stockage Local VPS
+                  <HardDrive size={15} /> {t('storageLocalBtn')}
                 </button>
                 <button
                   type="button"
                   className={`btn btn-sm ${storageMode === 'gdrive' ? 'btn-primary' : 'btn-secondary'}`}
                   onClick={() => setStorageMode('gdrive')}
                 >
-                  <Cloud size={15} /> Google Drive personnel
+                  <Cloud size={15} /> {t('storageGdriveBtn')}
                 </button>
               </div>
 
               <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                <label>URI de redirection OAuth à ajouter dans Google Cloud Console</label>
+                <label>{t('gdriveRedirectUriLabel')}</label>
                 <input
                   className="form-control mono"
                   type="text"
                   readOnly
+                  dir="ltr"
                   value={settings.storage.gdrive.redirect_uri}
                   onFocus={(e) => e.target.select()}
                   style={{ fontSize: '0.82rem' }}
@@ -669,11 +659,12 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
 
               <div className="form-row">
                 <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                  <label htmlFor="gd-client-id">Google OAuth Client ID</label>
+                  <label htmlFor="gd-client-id">{t('gdriveClientIdLabel')}</label>
                   <input
                     id="gd-client-id"
                     className="form-control mono"
                     type="text"
+                    dir="ltr"
                     placeholder="xxxx.apps.googleusercontent.com"
                     value={gdClientId}
                     onChange={(e) => setGdClientId(e.target.value)}
@@ -681,10 +672,10 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                 </div>
                 <div className="form-group" style={{ marginBottom: '0.75rem' }}>
                   <label htmlFor="gd-client-secret">
-                    Google OAuth Client Secret{' '}
+                    {t('gdriveClientSecretLabel')}{' '}
                     {settings.storage.gdrive.has_client_secret && (
                       <span style={{ color: 'var(--success)', fontWeight: 500 }}>
-                        (déjà enregistré)
+                        {t('alreadySaved')}
                       </span>
                     )}
                   </label>
@@ -692,9 +683,10 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                     id="gd-client-secret"
                     className="form-control mono"
                     type="password"
+                    dir="ltr"
                     placeholder={
                       settings.storage.gdrive.has_client_secret
-                        ? 'Laisser vide pour conserver'
+                        ? t('keepExisting')
                         : 'GOCSPX-...'
                     }
                     value={gdClientSecret}
@@ -704,15 +696,13 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
               </div>
 
               <div className="form-group" style={{ marginBottom: '0.75rem' }}>
-                <label htmlFor="gd-folder-id">
-                  ID du dossier Google Drive (optionnel — créé automatiquement sinon :{' '}
-                  <code>Oussama Cours</code>)
-                </label>
+                <label htmlFor="gd-folder-id">{t('gdriveFolderIdLabel')}</label>
                 <input
                   id="gd-folder-id"
                   className="form-control mono"
                   type="text"
-                  placeholder="Ex. 1A2B3C4D5E..."
+                  dir="ltr"
+                  placeholder="1A2B3C4D5E..."
                   value={gdFolderId}
                   onChange={(e) => setGdFolderId(e.target.value)}
                 />
@@ -720,14 +710,14 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
 
               {settings.storage.gdrive.connected && (
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
-                  Compte connecté :{' '}
+                  {t('connectedAccount')}{' '}
                   <strong>{settings.storage.gdrive.connected_email || 'Google Drive'}</strong>
                 </p>
               )}
 
               <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
                 <button type="submit" className="btn btn-primary btn-sm" disabled={savingSettings}>
-                  Enregistrer
+                  {t('save')}
                 </button>
                 <a
                   href={adminGdriveStartUrl()}
@@ -735,11 +725,11 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                   onClick={(e) => {
                     if (!gdClientId.trim()) {
                       e.preventDefault();
-                      setError('Renseignez et enregistrez d’abord votre Google OAuth Client ID & Secret.');
+                      setError(t('gdriveNeedCreds'));
                     }
                   }}
                 >
-                  <Cloud size={15} /> Connecter mon Google Drive
+                  <Cloud size={15} /> {t('connectGdriveBtn')}
                 </a>
                 {settings.storage.gdrive.connected && (
                   <>
@@ -749,7 +739,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                       disabled={savingSettings}
                       onClick={handleTestGdrive}
                     >
-                      Tester la connexion
+                      {t('testConnectionBtn')}
                     </button>
                     <button
                       type="button"
@@ -757,7 +747,7 @@ export function AdminPanel({ currentUser, onBack, onOpenCourse }: Props) {
                       disabled={savingSettings}
                       onClick={handleDisconnectGdrive}
                     >
-                      <Unlink size={14} /> Déconnecter
+                      <Unlink size={14} /> {t('disconnectBtn')}
                     </button>
                   </>
                 )}

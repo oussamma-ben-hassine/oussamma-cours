@@ -198,6 +198,41 @@ button, input, select, textarea {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
 
+[dir='rtl'] body,
+[dir='rtl'] h1,
+[dir='rtl'] h2,
+[dir='rtl'] h3,
+[dir='rtl'] h4 {
+  font-family: 'Cairo', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0;
+}
+
+[dir='rtl'] .search-box svg {
+  left: auto;
+  right: 0.85rem;
+}
+
+[dir='rtl'] .search-box input {
+  padding: 0.62rem 2.5rem 0.62rem 0.9rem;
+}
+
+[dir='rtl'] .admin-table th,
+[dir='rtl'] .admin-table td,
+[dir='rtl'] .brand,
+[dir='rtl'] .session-item {
+  text-align: right;
+}
+
+[dir='rtl'] .detail-hero {
+  border-top-width: 4px;
+}
+
+.auth-lang-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 1rem;
+}
+
 /* ================= Top Navigation Bar ================= */
 .topbar {
   position: sticky;
